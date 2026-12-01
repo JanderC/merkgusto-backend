@@ -9,7 +9,7 @@ import type { Moneda, PagoTipo } from '../../db/types.js';
 import { badRequest, conflict, notFound } from '../../lib/http.js';
 import { fmt, redondear } from '../../lib/monedas.js';
 import { egresoAdministracion } from '../caja/caja.service.js';
-import { porLiquidar } from '../personalizados/personalizados.service.js';
+import { CATEGORIA_ENTREGA_PZ, porLiquidar } from '../personalizados/personalizados.service.js';
 import { getTasas } from '../tasas/tasas.service.js';
 import { reportePeriodo } from './entrenadores.service.js';
 
@@ -109,9 +109,16 @@ export async function registrarPago(
     const pz = (await porLiquidar(trx, [input.entrenadorId], input.hasta, () => m, tasas, true)).get(input.entrenadorId)!;
     const total = redondear(fila.montoBase + pz.monto + bonos - descuentos, m);
     if (total < 0) throw badRequest('Los descuentos no pueden superar lo que le corresponde');
+    // Sueldo (gasto del gimnasio) y entrega de sus personalizados (dinero del entrenador) van por separado
+    const sueldo = redondear(fila.montoBase + bonos - descuentos, m);
+    const entregaPz = redondear(pz.monto + Math.min(0, sueldo), m);
     const mov =
-      total > 0
-        ? await egresoAdministracion(trx, { usuarioId, categoria: CATEGORIA_NOMINA, concepto: `Pago a ${fila.nombre} (${input.desde} → ${input.hasta})`, metodo: input.metodo, moneda: m, monto: total })
+      sueldo > 0
+        ? await egresoAdministracion(trx, { usuarioId, categoria: CATEGORIA_NOMINA, concepto: `Pago a ${fila.nombre} (${input.desde} → ${input.hasta})`, metodo: input.metodo, moneda: m, monto: sueldo })
+        : null;
+    const movPz =
+      entregaPz > 0
+        ? await egresoAdministracion(trx, { usuarioId, categoria: CATEGORIA_ENTREGA_PZ, concepto: `Personalizados de ${fila.nombre} (${pz.listos.length} cliente(s))`, metodo: input.metodo, moneda: m, monto: entregaPz })
         : null;
     const p = await trx
       .insertInto('entrenadorPagos')
@@ -131,6 +138,7 @@ export async function registrarPago(
         moneda: m,
         metodo: input.metodo,
         movimientoId: mov?.id ?? null,
+        movimientoPzId: movPz?.id ?? null,
         nota: input.nota?.trim() || null,
         registradoPor: usuarioId,
       })
@@ -153,13 +161,14 @@ export async function registrarPago(
 
 export async function anularPago(id: number, usuarioId: string, motivo: string) {
   return db.transaction().execute(async (trx) => {
-    const p = await trx.selectFrom('entrenadorPagos').select(['id', 'anulado', 'movimientoId']).where('id', '=', id).forUpdate().executeTakeFirst();
+    const p = await trx.selectFrom('entrenadorPagos').select(['id', 'anulado', 'movimientoId', 'movimientoPzId']).where('id', '=', id).forUpdate().executeTakeFirst();
     if (!p) throw notFound('Pago no encontrado');
     if (p.anulado) throw conflict('El pago ya estaba anulado');
     await trx.updateTable('entrenadorPagos').set({ anulado: true }).where('id', '=', id).execute();
     // Sus personalizados vuelven a quedar pendientes de pago
     await trx.updateTable('personalizados').set({ entrenadorPagoId: null }).where('entrenadorPagoId', '=', id).execute();
-    if (p.movimientoId) await trx.updateTable('cajaMovimientos').set({ anulado: true, anuladoPor: usuarioId, motivoAnulacion: `Pago a entrenador anulado: ${motivo}` }).where('id', '=', p.movimientoId).execute();
+    const movs = [p.movimientoId, p.movimientoPzId].filter((x): x is number => !!x);
+    if (movs.length) await trx.updateTable('cajaMovimientos').set({ anulado: true, anuladoPor: usuarioId, motivoAnulacion: `Pago a entrenador anulado: ${motivo}` }).where('id', 'in', movs).execute();
     await trx.insertInto('auditoria').values({ usuarioId, accion: 'entrenador.pago_anulado', detalle: JSON.stringify({ pagoId: id, motivo }) }).execute();
     return { ok: true };
   });

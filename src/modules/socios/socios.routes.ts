@@ -8,7 +8,7 @@ import { gestionCaja, soloDueno, usuarioActual } from '../../middleware/auth.js'
 import { encolar, encolarSocio } from '../biometric/biometric-sync.service.js';
 import { FACE_MAX_BYTES } from '../biometric/dto/access-control.dto.js';
 import { congelarMembresia, reanudarMembresia, vigenciaSocio } from '../membresias/membresias.service.js';
-import { personalizadosDeSocio } from '../personalizados/personalizados.service.js';
+import { personalizadosDeSocio, preciosEspeciales } from '../personalizados/personalizados.service.js';
 
 export const sociosRouter = Router();
 
@@ -116,7 +116,7 @@ sociosRouter.get(
     const s = await db.selectFrom('socios').selectAll().where('id', '=', req.params.id!).executeTakeFirst();
     if (!s) throw notFound('Cliente no encontrado');
     const esDueno = usuarioActual(req).rol !== 'cajero';
-    const [vigencia, membresias, asistencias, colaBio, deudas, personalizados] = await Promise.all([
+    const [vigencia, membresias, asistencias, colaBio, deudas, personalizados, preciosPz] = await Promise.all([
       vigenciaSocio(s.id),
       db
         .selectFrom('membresias as m')
@@ -141,6 +141,7 @@ sociosRouter.get(
         .execute(),
       db.selectFrom('deudas').select(['id', 'concepto', 'moneda', 'montoTotal', 'saldo', 'creadoEn']).where('socioId', '=', s.id).where('estado', '=', 'pendiente').execute(),
       personalizadosDeSocio(s.id),
+      preciosEspeciales(s.id),
     ]);
     res.json({
       ...s,
@@ -153,6 +154,8 @@ sociosRouter.get(
       asistencias,
       deudas,
       personalizados,
+      /** Precio especial de personalizado acordado con este cliente */
+      preciosPersonalizado: preciosPz,
     });
   }),
 );

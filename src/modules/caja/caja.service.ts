@@ -119,7 +119,7 @@ export async function registrarVenta(
       } else if (it.tipo === 'personalizado') {
         if (!input.socioId) throw badRequest('Para cobrar un personalizado elige al cliente');
         if (personalizados.some((x) => x.item.entrenadorId === it.entrenadorId)) throw badRequest('Ese personalizado ya está en el ticket');
-        const pz = await prepararPersonalizado(trx, input.socioId, it);
+        const pz = await prepararPersonalizado(trx, input.socioId, it, cajeroId);
         personalizados.push({ idx: lineas.length, item: it, datos: pz });
         lineas.push({
           tipo: 'personalizado',
@@ -130,7 +130,7 @@ export async function registrarVenta(
           moneda: pz.moneda,
           precioUnitario: pz.precio,
           subtotal: pz.precio,
-          datos: { entrenadorId: pz.entrenador.id, entrenador: pz.nombre, periodo: it.periodo, cantidad: it.cantidad, inicio: pz.inicio, fin: pz.fin, comision: pz.comision },
+          datos: { entrenadorId: pz.entrenador.id, entrenador: pz.nombre, periodo: it.periodo, cantidad: it.cantidad, inicio: pz.inicio, fin: pz.fin, comision: pz.comision, unitario: pz.unitario, especial: pz.especial },
         });
       } else if (it.tipo === 'membresia') {
         const p = await trx.selectFrom('planes').selectAll().where('id', '=', it.id).executeTakeFirst();
@@ -459,7 +459,7 @@ export async function anularMovimiento(id: number, usuarioId: string, motivo: st
   if (dev) throw conflict('Ese egreso es una devolución autorizada: no se puede anular (quedaría la mercancía devuelta sin su dinero)');
   const [compra, nomina] = await Promise.all([
     db.selectFrom('compraPagos').select('compraId').where('movimientoId', '=', id).executeTakeFirst(),
-    db.selectFrom('entrenadorPagos').select('id').where('movimientoId', '=', id).where('anulado', '=', false).executeTakeFirst(),
+    db.selectFrom('entrenadorPagos').select('id').where((eb) => eb.or([eb('movimientoId', '=', id), eb('movimientoPzId', '=', id)])).where('anulado', '=', false).executeTakeFirst(),
   ]);
   if (compra) throw conflict(`Ese egreso es el pago de la compra #${compra.compraId}: anúlalo desde Inventario › Compras`);
   if (nomina) throw conflict('Ese egreso es un pago a entrenador: anúlalo desde Entrenadores › Pagos');

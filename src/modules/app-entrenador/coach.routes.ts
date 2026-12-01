@@ -23,7 +23,7 @@ import { hoy, sumarDias } from '../../lib/util.js';
 import { entrenadorActual, tokenEntrenador } from '../../middleware/auth.js';
 import { baseClases, cargarClase, claseSchema, coberturas, diaLocal, inicioDe, inscribirEnClase, limpiarCar, pasarAClase } from '../clases/clases.routes.js';
 import { describirDuracion, vigenciaDesdeFilas } from '../membresias/membresias.service.js';
-import { porLiquidar, tableroPersonalizados, type FilaPersonalizado } from '../personalizados/personalizados.service.js';
+import { porLiquidar, semanaDelPeriodo, tableroPersonalizados, type FilaPersonalizado } from '../personalizados/personalizados.service.js';
 import { getTasas } from '../tasas/tasas.service.js';
 import { crearRutina, diasSchema, editarRutina, entrenos, generarEnlace, mediciones, medicionSchema, rutinas, rutinaSchema, socioExiste } from '../socios/progreso.service.js';
 
@@ -55,7 +55,7 @@ async function resumenClientes(ids: string[]) {
     db
       .selectFrom('membresias as m')
       .innerJoin('planes as p', 'p.id', 'm.planId')
-      .select(['m.id', 'm.socioId', 'm.fechaInicio', 'm.fechaFin', 'm.estado', 'm.congeladaDesde', 'p.nombre'])
+      .select(['m.id', 'm.socioId', 'm.fechaInicio', 'm.fechaFin', 'm.estado', 'm.congeladaDesde', 'm.creadoEn', 'p.nombre'])
       .where('m.socioId', 'in', ids)
       .where('m.estado', 'in', ['activa', 'congelada'])
       .orderBy('m.fechaFin', 'desc')
@@ -78,10 +78,15 @@ async function resumenClientes(ids: string[]) {
       h,
     );
     const ultimaEntrada = entradas.find((e) => e.socioId === id)?.ultima ?? null;
+    // Último pago de mensualidad (la más reciente que tiene) y en qué semana va de lo pagado
+    const ultimaPagada = membs.filter((m) => m.socioId === id).sort((a, b) => +new Date(b.creadoEn) - +new Date(a.creadoEn))[0];
     out.set(id, {
       vigente: v.vigente,
       plan: v.plan,
       diasRestantes: v.diasRestantes,
+      vigenteDesde: v.desde,
+      pagoEl: ultimaPagada?.creadoEn ?? null,
+      semana: semanaDelPeriodo(v.desde, v.hasta, h),
       hasta: v.hasta ?? v.ultimaFin,
       congelada: !!v.congelada,
       ultimaEntrada,
@@ -98,6 +103,9 @@ function filaVacia() {
     vigente: false,
     plan: null as string | null,
     diasRestantes: 0,
+    vigenteDesde: null as string | null,
+    pagoEl: null as Date | null,
+    semana: null as { semana: number; de: number } | null,
     hasta: null as string | null,
     congelada: false,
     ultimaEntrada: null as Date | null,
@@ -113,7 +121,7 @@ type Alerta = { tipo: 'vence' | 'vencido' | 'ausente' | 'sin_rutina' | 'medir' |
 /** Lo que el entrenador ve del personalizado de su cliente. */
 function resumenPz(f: FilaPersonalizado | undefined) {
   if (!f) return null;
-  return { estado: f.estado, texto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, deudaTexto: f.deudaTexto, ultimoPago: f.ultimoPago ? { fecha: f.ultimoPago.fecha, duracion: f.ultimoPago.duracion, precioTexto: f.ultimoPago.precioTexto } : null };
+  return { estado: f.estado, texto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, semana: f.semana, deudaTexto: f.deudaTexto, ultimoPago: f.ultimoPago ? { fecha: f.ultimoPago.fecha, duracion: f.ultimoPago.duracion, precioTexto: f.ultimoPago.precioTexto } : null };
 }
 function alertasDe(r: ReturnType<typeof filaVacia>): Alerta[] {
   const a: Alerta[] = [];

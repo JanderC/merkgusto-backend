@@ -581,6 +581,8 @@ export interface EntrenadorPagosTable {
   moneda: Moneda;
   metodo: string;
   movimientoId: number | null;
+  /** Entrega de sus personalizados (movimiento aparte: no es gasto del gimnasio) */
+  movimientoPzId: ColumnType<number | null, number | null | undefined, number | null>;
   nota: string | null;
   registradoPor: string;
   creadoEn: Generated<Date>;
@@ -657,6 +659,16 @@ export interface SocioEntrenosTable {
   creadoEn: Generated<Date>;
 }
 
+/** Precio acordado de un personalizado con un cliente (por mes o por semana). */
+export interface PersonalizadoPreciosTable {
+  socioId: string;
+  entrenadorId: string;
+  periodo: 'meses' | 'semanas';
+  precio: ColumnType<string, number | string, number | string>;
+  actualizadoPor: string | null;
+  actualizadoEn: Generated<Date>;
+}
+
 export interface DB {
   usuarios: UsuariosTable;
   socios: SociosTable;
@@ -695,6 +707,7 @@ export interface DB {
   conteoItems: ConteoItemsTable;
   entrenadorPagos: EntrenadorPagosTable;
   personalizados: PersonalizadosTable;
+  personalizadoPrecios: PersonalizadoPreciosTable;
   socioMediciones: SocioMedicionesTable;
   socioRutinas: SocioRutinasTable;
   rutinaPlantillas: RutinaPlantillasTable;

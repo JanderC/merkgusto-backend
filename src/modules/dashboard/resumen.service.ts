@@ -4,21 +4,25 @@ import type { Moneda } from '../../db/types.js';
 import { MONEDA_REF, redondear } from '../../lib/monedas.js';
 import { resumenAsistencia } from '../asistencia/asistencia.service.js';
 import { resumenTurnos } from '../caja/caja.service.js';
+import { pzCobrado, pzVendido } from '../personalizados/contabilidad.js';
+import { CATEGORIA_ENTREGA_PZ } from '../personalizados/personalizados.service.js';
 
 const r = (n: unknown) => redondear(Number(n ?? 0), MONEDA_REF);
 
 /** Resumen completo de un día: lo usan el panel, finanzas y el reporte de WhatsApp. */
 export async function resumenDia(fecha: string) {
   const [ventas, porMetodo, porTipo, nuevos, asistencia, turnosIds, movs, deudas] = await Promise.all([
+    // Del gimnasio: sin la parte de personalizados (es de los entrenadores)
     db
-      .selectFrom('ventas')
+      .selectFrom('ventas as v')
       .select([
-        sql<number>`coalesce(sum(total_ref) filter (where estado = 'pagada'), 0)`.as('total'),
-        sql<number>`coalesce(sum(pagado_ref) filter (where estado = 'pagada'), 0)`.as('cobrado'),
-        sql<number>`count(*) filter (where estado = 'pagada')`.as('operaciones'),
-        sql<number>`count(*) filter (where estado = 'anulada')`.as('anuladas'),
+        sql<number>`coalesce(sum(v.total_ref - ${pzVendido}) filter (where v.estado = 'pagada'), 0)`.as('total'),
+        sql<number>`coalesce(sum(v.pagado_ref - ${pzCobrado}) filter (where v.estado = 'pagada'), 0)`.as('cobrado'),
+        sql<number>`coalesce(sum(${pzCobrado}) filter (where v.estado = 'pagada'), 0)`.as('pzCobrado'),
+        sql<number>`count(*) filter (where v.estado = 'pagada')`.as('operaciones'),
+        sql<number>`count(*) filter (where v.estado = 'anulada')`.as('anuladas'),
       ])
-      .where(sql`creado_en::date`, '=', fecha)
+      .where(sql`v.creado_en::date`, '=', fecha)
       .executeTakeFirstOrThrow(),
     // Neto por método y moneda (los vueltos restan)
     db
@@ -54,7 +58,7 @@ export async function resumenDia(fecha: string) {
       .selectFrom('cajaMovimientos')
       .select([
         sql<number>`coalesce(sum(monto_ref) filter (where tipo = 'ingreso'), 0)`.as('ingresos'),
-        sql<number>`coalesce(sum(monto_ref) filter (where tipo = 'egreso'), 0)`.as('egresos'),
+        sql<number>`coalesce(sum(monto_ref) filter (where tipo = 'egreso' and categoria <> ${CATEGORIA_ENTREGA_PZ}), 0)`.as('egresos'),
         sql<number>`count(*)`.as('n'),
       ])
       .where('anulado', '=', false)
@@ -80,7 +84,8 @@ export async function resumenDia(fecha: string) {
       membresias: { cantidad: Number(tipo('membresia')?.cantidad ?? 0), monto: r(tipo('membresia')?.monto) },
       productos: { cantidad: Number(tipo('producto')?.cantidad ?? 0), monto: r(tipo('producto')?.monto) },
       abonos: { cantidad: Number(tipo('abono')?.cantidad ?? 0), monto: r(tipo('abono')?.monto) },
-      personalizados: { cantidad: Number(tipo('personalizado')?.cantidad ?? 0), monto: r(tipo('personalizado')?.monto) },
+      /** De los entrenadores: no suma a lo del gimnasio (monto = vendido, cobrado = lo que entró de eso) */
+      personalizados: { cantidad: Number(tipo('personalizado')?.cantidad ?? 0), monto: r(tipo('personalizado')?.monto), cobrado: r(ventas.pzCobrado), deEntrenadores: true },
       clases: { cantidad: Number(tipo('clase')?.cantidad ?? 0), monto: r(tipo('clase')?.monto) },
       porMetodo: porMetodo
         .map((m) => ({ nombre: m.nombre, moneda: m.moneda as Moneda, montoMoneda: Number(m.montoMoneda), monto: r(m.monto) }))
