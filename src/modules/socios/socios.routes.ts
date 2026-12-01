@@ -210,6 +210,8 @@ sociosRouter.put(
       .executeTakeFirstOrThrow();
     if (fotoCambio && !body.foto) await encolar(s.id, 'sync_usuario');
     if (fotoCambio || body.nombre !== undefined || body.apellido !== undefined) await encolarSocio(s.id);
+    const campos = Object.keys(body).filter((k) => k !== 'foto' || fotoCambio).map((k) => ({ cedula: 'cédula', nombre: 'nombre', apellido: 'apellido', telefono: 'teléfono', email: 'correo', fechaNacimiento: 'nacimiento', genero: 'género', notas: 'notas', foto: 'foto' })[k] ?? k);
+    if (campos.length) await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: 'socio.editado', detalle: JSON.stringify({ socioId: s.id, campos }) }).execute();
     res.json(s);
   }),
 );
@@ -229,6 +231,7 @@ sociosRouter.post(
     if (!s) throw notFound('Cliente no encontrado');
     if (activo) await encolarSocio(s.id);
     else await encolar(s.id, 'eliminar');
+    await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: activo ? 'socio.reactivado' : 'socio.desactivado', detalle: JSON.stringify({ socioId: s.id }) }).execute();
     res.json({ ok: true });
   }),
 );
@@ -247,6 +250,7 @@ sociosRouter.post(
       .returning(['id'])
       .executeTakeFirst();
     if (!m) throw badRequest('Solo se anulan aquí las cortesías. Las membresías vendidas se anulan anulando la venta.');
+    await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: 'membresia.anulada', detalle: JSON.stringify({ socioId: req.params.id, membresiaId: m.id }) }).execute();
     await encolarSocio(req.params.id!);
     res.json({ ok: true });
   }),
@@ -315,6 +319,59 @@ sociosRouter.put(
   }),
 );
 
+/**
+ * Correr días una membresía (solo administración): ej. el gimnasio cerró 3 días → +3.
+ * Mueve inicio y vencimiento, y también las renovaciones ya pagadas que venían después,
+ * para que no se encimen. No pasa por caja. Queda en la auditoría.
+ */
+sociosRouter.post(
+  '/:id/membresias/:mid/correr',
+  gestionCaja,
+  ah(async (req, res) => {
+    const b = parse(
+      z.object({
+        dias: z.number().int().min(-60).max(60).refine((n) => n !== 0, 'Escribe cuántos días'),
+        /** solo el vencimiento (sumar o quitar días al final) o toda la membresía */
+        soloFin: z.boolean().default(false),
+        motivo: z.string().trim().min(3, 'Escribe el motivo').max(200),
+      }),
+      req.body,
+    );
+    const u = usuarioActual(req);
+    const r = await db.transaction().execute(async (trx) => {
+      const m = await trx.selectFrom('membresias').select(['id', 'socioId', 'estado', 'fechaInicio', 'fechaFin']).where('id', '=', req.params.mid!).where('socioId', '=', req.params.id!).forUpdate().executeTakeFirst();
+      if (!m) throw notFound('Membresía no encontrada');
+      if (m.estado !== 'activa') throw badRequest('Solo se corren días a membresías activas');
+      const nuevoIni = b.soloFin ? m.fechaInicio : sumarDias(m.fechaInicio, b.dias);
+      const nuevoFin = sumarDias(m.fechaFin, b.dias);
+      if (nuevoFin < nuevoIni) throw badRequest('Así la membresía terminaría antes de empezar');
+      const nota = `${b.dias > 0 ? '+' : ''}${b.dias} día(s)${b.soloFin ? ' al vencimiento' : ''} el ${hoy()} por ${u.nombre} (${b.motivo})`;
+      await trx
+        .updateTable('membresias')
+        .set({ fechaInicio: nuevoIni, fechaFin: nuevoFin, notas: sql`coalesce(notas || ' · ', '') || ${nota}` as never })
+        .where('id', '=', m.id)
+        .execute();
+      // Las renovaciones pagadas después se corren igual (así no se encima ni queda un hueco)
+      const siguientes = await trx
+        .updateTable('membresias')
+        .set({ fechaInicio: sql`fecha_inicio + ${b.dias}::int` as never, fechaFin: sql`fecha_fin + ${b.dias}::int` as never, notas: sql`coalesce(notas || ' · ', '') || ${`corrida ${nota}`}` as never })
+        .where('socioId', '=', m.socioId)
+        .where('estado', '=', 'activa')
+        .where('id', '!=', m.id)
+        .where('fechaInicio', '>', m.fechaFin)
+        .returning('id')
+        .execute();
+      await trx
+        .insertInto('auditoria')
+        .values({ usuarioId: u.id, accion: 'membresia.dias_corridos', detalle: JSON.stringify({ socioId: m.socioId, membresiaId: m.id, dias: b.dias, soloFin: b.soloFin, antes: { fechaInicio: m.fechaInicio, fechaFin: m.fechaFin }, despues: { fechaInicio: nuevoIni, fechaFin: nuevoFin }, renovacionesCorridas: siguientes.length, motivo: b.motivo }) })
+        .execute();
+      return { fechaInicio: nuevoIni, fechaFin: nuevoFin, renovacionesCorridas: siguientes.length };
+    });
+    await encolarSocio(req.params.id!);
+    res.json({ ok: true, ...r });
+  }),
+);
+
 /** Congelar la membresía vigente (viaje, lesión…): no da acceso y los días se devuelven al reanudar. */
 sociosRouter.post(
   '/:id/membresias/:mid/congelar',
@@ -323,7 +380,7 @@ sociosRouter.post(
     const { motivo } = parse(z.object({ motivo: z.string().trim().max(200).nullish() }), req.body);
     const r = await congelarMembresia(req.params.mid!, motivo ?? null);
     if (r.socioId !== req.params.id) throw badRequest('La membresía no es de este cliente');
-    await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: 'membresia.congelada', detalle: JSON.stringify({ membresiaId: req.params.mid, motivo }) }).execute();
+    await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: 'membresia.congelada', detalle: JSON.stringify({ socioId: req.params.id, membresiaId: req.params.mid, motivo }) }).execute();
     await encolarSocio(r.socioId);
     res.json({ ok: true });
   }),
@@ -334,6 +391,7 @@ sociosRouter.post(
   gestionCaja,
   ah(async (req, res) => {
     const r = await reanudarMembresia(req.params.mid!);
+    await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: 'membresia.reanudada', detalle: JSON.stringify({ socioId: r.socioId, membresiaId: req.params.mid, dias: r.dias, nuevoFin: r.nuevoFin }) }).execute();
     await encolarSocio(r.socioId);
     res.json(r);
   }),

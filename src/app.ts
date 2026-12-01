@@ -10,6 +10,7 @@ import { checkDatabase } from './db/index.js';
 import { errorHandler, notFound, unauthorized } from './lib/http.js';
 import { gestionCaja, requireAuth, requireEntrenador, requireSocio, soloDueno, tokenEquipoOEntrenador } from './middleware/auth.js';
 import { clienteAuthRouter, clienteRouter } from './modules/app-cliente/cliente.routes.js';
+import { auditoriaRouter } from './modules/auditoria/auditoria.routes.js';
 import { coachRouter } from './modules/app-entrenador/coach.routes.js';
 import { verArchivo } from './modules/archivos/archivos.routes.js';
 import { entrenadorFotoHandler, entrenadoresRouter } from './modules/entrenadores/entrenadores.routes.js';
@@ -108,6 +109,7 @@ export function createApp() {
 
   // ── Solo dueño: equipo e integraciones ──
   api.use('/usuarios', soloDueno, usuariosRouter);
+  api.use('/auditoria', soloDueno, auditoriaRouter);
   api.use('/whatsapp', soloDueno, whatsappRouter);
   api.use('/biometric', soloDueno, biometricAdminRouter);
   api.use('/respaldos', soloDueno, respaldosRouter);
