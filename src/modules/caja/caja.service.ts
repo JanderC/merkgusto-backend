@@ -85,6 +85,9 @@ type Linea = {
   datos: Record<string, unknown> | null;
 };
 
+/** Vuelto máximo creíble (en dólares): más de 100 $ y más de 10 veces lo cobrado es un monto mal escrito. */
+export const limiteVueltoUsd = (totalUsd: number) => Math.max(100, totalUsd * 10);
+
 /** Rutina / pase del día de una sola persona que entra por recepción: se vende sin elegir cliente. */
 export const esPaseSinCliente = (p: { accesoLector: boolean; personas: number; tipoDuracion: string; cantidad: number }) => !p.accesoLector && p.personas === 1 && p.tipoDuracion === 'dias' && p.cantidad === 1;
 
@@ -228,6 +231,12 @@ export async function registrarVenta(
     // ── 4. Vuelto ──
     let vuelto: { metodo: string; moneda: Moneda; monto: number; fraccion: number } | null = null;
     const sobraRef = (cubierto - 1) * exactos[MONEDA_REF];
+    // Candado: un vuelto absurdo es un monto mal escrito (ej. 76.451.520 Bs en vez de 25.806,46)
+    const vueltoUsd = (cubierto - 1) * exactos.USD;
+    if (vueltoUsd > limiteVueltoUsd(exactos.USD)) {
+      const recibido = pagos.map((p) => fmt(p.monto, p.moneda)).join(' + ');
+      throw badRequest(`Revisa el monto recibido: ${recibido} para cobrar ${fmtTodas(totalRef, MONEDA_REF, t)} daría un vuelto de ${fmtTodas(sobraRef, MONEDA_REF, t)}. ¿Escribiste un punto de más? (los decimales van con coma)`);
+    }
     if (sobraRef > tol) {
       if (!input.vuelto || input.vuelto.monto <= 0) throw badRequest(`Pagó de más: indica el vuelto (${fmtTodas(sobraRef, MONEDA_REF, t)})`);
       const v = input.vuelto;
