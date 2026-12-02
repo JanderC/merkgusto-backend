@@ -339,12 +339,15 @@ export interface ClasesTable {
   /** Precio para quien no tiene mensualidad (null = sin precio: se deja pasar o es cortesía) */
   precio: ColumnType<string | null, number | string | null | undefined, number | string | null>;
   moneda: ColumnType<Moneda, Moneda | undefined, Moneda>;
+  /** % del precio que es del profesor (el resto, del gimnasio) */
+  pctEntrenador: ColumnType<string, number | string | undefined, number | string>;
 }
 
 export interface ClaseInscritosTable {
   id: Generated<number>;
   claseId: number;
-  socioId: string;
+  /** null = vendida sin cliente (como un producto) */
+  socioId: string | null;
   cobertura: 'plan' | 'mensualidad' | 'pase' | 'cortesia' | null;
   asistioEn: Date | null;
   asistenciaId: number | null;
@@ -357,6 +360,11 @@ export interface ClaseInscritosTable {
   reservadoPorSocio: Generated<boolean>;
   /** Ticket con el que pagó la clase */
   ventaId: ColumnType<string | null, string | null | undefined, string | null>;
+  /** Lo que le toca al profesor de esta clase cobrada (se fija al cobrar) */
+  entrenadorId: ColumnType<string | null, string | null | undefined, string | null>;
+  montoEntrenador: ColumnType<string | null, number | string | null | undefined, number | string | null>;
+  moneda: ColumnType<Moneda | null, Moneda | null | undefined, Moneda | null>;
+  entrenadorPagoId: ColumnType<number | null, number | null | undefined, number | null>;
 }
 
 export interface AsistenciasTable {
@@ -585,6 +593,8 @@ export interface EntrenadorPagosTable {
   movimientoId: number | null;
   /** Entrega de sus personalizados (movimiento aparte: no es gasto del gimnasio) */
   movimientoPzId: ColumnType<number | null, number | null | undefined, number | null>;
+  clasesMonto: ColumnType<number, number | string | undefined, number | string>;
+  movimientoClasesId: ColumnType<number | null, number | null | undefined, number | null>;
   nota: string | null;
   registradoPor: string;
   creadoEn: Generated<Date>;

@@ -38,8 +38,8 @@ const nuevoSocio = async (n, i) => (await call('POST', '/socios', { nombre: n, a
 const cobrarClase = (socioId, claseId, monto = 10000) => call('POST', '/pos/ventas', { socioId, items: [{ tipo: 'clase', claseId }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto }] }, C);
 
 console.log('\n── Clase con precio');
-const cl = await call('POST', '/clases', { nombre: `Bailoterapia ${sfx}`, fecha: manana, hora: '19:00', duracionMin: 60, cupo: 3, precio: 10000, moneda: 'COP' }, C);
-check(cl.s === 201 && Number(cl.j.precio) === 10000 && cl.j.moneda === 'COP', 'la recepción crea Bailoterapia a $10.000 (cupo 3)', cl.j);
+const cl = await call('POST', '/clases', { nombre: `Bailoterapia ${sfx}`, fecha: manana, hora: '19:00', duracionMin: 60, cupo: 4, precio: 10000, moneda: 'COP' }, C);
+check(cl.s === 201 && Number(cl.j.precio) === 10000 && cl.j.moneda === 'COP', 'la recepción crea Bailoterapia a $10.000 (cupo 4)', cl.j);
 const clase = cl.j;
 const sinPrecio = (await call('POST', '/clases', { nombre: `Funcional ${sfx}`, fecha: manana, hora: '07:00' }, C)).j;
 check(sinPrecio.precio === null, 'una clase puede no tener precio');
@@ -48,7 +48,7 @@ const pos = (await call('GET', '/pos/clases', null, C)).j;
 check(pos.some((c) => c.id === clase.id) && !pos.some((c) => c.id === sinPrecio.id), 'en caja aparecen solo las clases con precio', pos.map((c) => c.nombre));
 
 const ana = await nuevoSocio('Ana', 1);
-check((await call('POST', '/pos/ventas', { socioId: null, items: [{ tipo: 'clase', claseId: clase.id }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 10000 }] }, C)).s === 400, 'sin persona no se cobra la clase (queda inscrita a su nombre)');
+check((await call('POST', '/pos/ventas', { socioId: null, items: [{ tipo: 'clase', claseId: clase.id }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 10000 }] }, C)).s === 201, 'sin cliente también se vende, como un producto (ocupa 1 cupo)');
 check((await cobrarClase(ana.id, clase.id, 5000)).s === 400, 'cobra el precio de la base, no el que mande la caja');
 check((await cobrarClase(ana.id, sinPrecio.id)).s === 400, 'una clase sin precio no se cobra');
 const v1 = await cobrarClase(ana.id, clase.id);
@@ -73,7 +73,7 @@ check(posBeto?.pagado === true && !posBeto.cubierto, 'la caja lo muestra como pa
 
 console.log('\n── Cupo');
 const caro = await nuevoSocio('Caro', 3);
-check((await cobrarClase(caro.id, clase.id)).s === 201, 'Caro paga (3 de 3)');
+check((await cobrarClase(caro.id, clase.id)).s === 201, 'Caro paga (4 de 4)');
 const dani = await nuevoSocio('Dani', 4);
 const vd = await cobrarClase(dani.id, clase.id);
 check(vd.s === 409 && /Cupo lleno/.test(vd.j?.message), 'con el cupo lleno no se cobra', vd.j);

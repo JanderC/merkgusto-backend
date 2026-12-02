@@ -36,7 +36,7 @@ export type ItemVentaInput =
   | { tipo: 'producto'; id: number; cantidad: number }
   | { tipo: 'abono'; deudaId: number; monto: number }
   | ({ tipo: 'personalizado' } & ItemPersonalizado)
-  | { tipo: 'clase'; claseId: number };
+  | { tipo: 'clase'; claseId: number; cantidad?: number };
 
 export interface PagoInput {
   metodo: string;
@@ -114,11 +114,11 @@ export async function registrarVenta(
     const clases: Array<Awaited<ReturnType<typeof prepararClase>>> = [];
     for (const it of input.items) {
       if (it.tipo === 'clase') {
-        if (!input.socioId) throw badRequest('Para cobrar una clase elige a la persona (o regístrala rápido): queda inscrita en la clase');
+        // Con cliente queda inscrito a su nombre; sin cliente se vende como un producto (N personas sin nombre)
         if (clases.some((x) => x.clase.id === it.claseId)) throw badRequest('Esa clase ya está en el ticket');
-        const cl = await prepararClase(trx, input.socioId, it.claseId);
+        const cl = await prepararClase(trx, input.socioId, it.claseId, it.cantidad ?? 1);
         clases.push(cl);
-        lineas.push({ tipo: 'clase', referenciaId: cl.clase.id, descripcion: cl.descripcion, cantidad: 1, moneda: cl.moneda, precioUnitario: cl.precio, subtotal: cl.precio, datos: { claseId: cl.clase.id, dia: cl.clase.dia, hora: cl.clase.hora } });
+        lineas.push({ tipo: 'clase', referenciaId: cl.clase.id, descripcion: `${cl.descripcion}${input.socioId ? '' : ' · sin cliente'}`, cantidad: cl.personas, moneda: cl.moneda, precioUnitario: cl.precio, subtotal: redondear(cl.precio * cl.personas, cl.moneda), datos: { claseId: cl.clase.id, dia: cl.clase.dia, hora: cl.clase.hora, pctEntrenador: cl.pctEntrenador, entrenadorId: cl.entrenadorId } });
       } else if (it.tipo === 'personalizado') {
         if (!input.socioId) throw badRequest('Para cobrar un personalizado elige al cliente');
         if (personalizados.some((x) => x.item.entrenadorId === it.entrenadorId)) throw badRequest('Ese personalizado ya está en el ticket');
@@ -349,7 +349,7 @@ export async function registrarVenta(
       personalizadosHechos.push({ entrenador: pz.datos.nombre, inicio: pz.datos.inicio, fin: pz.datos.fin });
     }
     // Clases pagadas: queda inscrito con su ticket
-    for (const cl of clases) await inscribirPagado(trx, { claseId: cl.clase.id, socioId: input.socioId!, ventaId: venta.id, usuarioId: cajeroId, inscripcionId: cl.inscripcionId });
+    for (const cl of clases) await inscribirPagado(trx, { claseId: cl.clase.id, socioId: input.socioId, ventaId: venta.id, usuarioId: cajeroId, inscripcionId: cl.inscripcionId, entrenadorId: cl.entrenadorId, montoEntrenador: cl.montoEntrenador, moneda: cl.moneda, personas: cl.personas });
     // Pago parcial → deuda del cliente
     let deuda: { id: number; saldo: number; texto: string } | null = null;
     if (deudaRef > 0 && input.socioId) {
@@ -368,7 +368,7 @@ export async function registrarVenta(
         .executeTakeFirstOrThrow();
       deuda = { id: d.id, saldo: deudaRef, texto: fmtTodas(deudaRef, MONEDA_REF, t) };
     }
-    return { venta, lineas, totales, membresias, personalizados: personalizadosHechos, clases: clases.map((c) => ({ nombre: c.clase.nombre, dia: c.clase.dia, hora: c.clase.hora })), deuda, vuelto };
+    return { venta, lineas, totales, membresias, personalizados: personalizadosHechos, clases: clases.map((c) => ({ nombre: c.clase.nombre, dia: c.clase.dia, hora: c.clase.hora, personas: c.personas, sinCliente: !input.socioId })), deuda, vuelto };
   });
 
   // Fuera de la transacción: el lector nunca bloquea una venta
@@ -468,7 +468,7 @@ export async function anularMovimiento(id: number, usuarioId: string, motivo: st
   if (dev) throw conflict('Ese egreso es una devolución autorizada: no se puede anular (quedaría la mercancía devuelta sin su dinero)');
   const [compra, nomina] = await Promise.all([
     db.selectFrom('compraPagos').select('compraId').where('movimientoId', '=', id).executeTakeFirst(),
-    db.selectFrom('entrenadorPagos').select('id').where((eb) => eb.or([eb('movimientoId', '=', id), eb('movimientoPzId', '=', id)])).where('anulado', '=', false).executeTakeFirst(),
+    db.selectFrom('entrenadorPagos').select('id').where((eb) => eb.or([eb('movimientoId', '=', id), eb('movimientoPzId', '=', id), eb('movimientoClasesId', '=', id)])).where('anulado', '=', false).executeTakeFirst(),
   ]);
   if (compra) throw conflict(`Ese egreso es el pago de la compra #${compra.compraId}: anúlalo desde Inventario › Compras`);
   if (nomina) throw conflict('Ese egreso es un pago a entrenador: anúlalo desde Entrenadores › Pagos');

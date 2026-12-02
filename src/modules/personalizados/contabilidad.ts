@@ -1,5 +1,5 @@
 /**
- * El dinero de los personalizados es de los entrenadores, no del gimnasio.
+ * El dinero de los personalizados (y la parte del profesor de las clases) es de los entrenadores, no del gimnasio.
  * Estas fórmulas (sobre una venta con alias `v`) dicen qué parte de cada ticket es de personalizado,
  * para restarla de los ingresos del gimnasio en finanzas, el panel y los reportes.
  *  • Vendido: el subtotal de los renglones de personalizado.
@@ -10,7 +10,9 @@
  */
 import { sql } from 'kysely';
 
-const pzDe = (alias: string) => sql<number>`coalesce((select sum(pi.subtotal_ref) from venta_items pi where pi.venta_id = ${sql.ref(`${alias}.id`)} and pi.tipo = 'personalizado'), 0)`;
+// Personalizado: todo es del entrenador. Clase: la parte del profesor (% guardado al cobrar).
+const pzDe = (alias: string) =>
+  sql<number>`coalesce((select sum(case when pi.tipo = 'personalizado' then pi.subtotal_ref else pi.subtotal_ref * coalesce((pi.datos->>'pctEntrenador')::numeric, 0) / 100 end) from venta_items pi where pi.venta_id = ${sql.ref(`${alias}.id`)} and pi.tipo in ('personalizado', 'clase')), 0)`;
 
 /** Parte de personalizado de lo vendido en la venta `v` (moneda de referencia). */
 export const pzVendido = pzDe('v');

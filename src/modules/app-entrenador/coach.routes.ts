@@ -454,7 +454,7 @@ coachRouter.get(
     const inscritos = await db
       .selectFrom('claseInscritos as i')
       .innerJoin('socios as s', 's.id', 'i.socioId')
-      .select(['i.socioId', 'i.asistioEn', 'i.cobertura', 'i.reservadoPorSocio', 'i.inscritoPorEntrenador', 's.codigo', 's.nombre', 's.apellido', 's.entrenadorId', sql<boolean>`s.foto is not null`.as('tieneFoto')])
+      .select(['s.id as socioId', 'i.asistioEn', 'i.cobertura', 'i.reservadoPorSocio', 'i.inscritoPorEntrenador', 's.codigo', 's.nombre', 's.apellido', 's.entrenadorId', sql<boolean>`s.foto is not null`.as('tieneFoto')])
       .where('i.claseId', '=', c.id)
       .orderBy('s.nombre')
       .execute();

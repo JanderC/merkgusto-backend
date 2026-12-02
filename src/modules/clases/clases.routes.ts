@@ -47,6 +47,8 @@ export const claseSchema = z.object({
   /** Precio para quien no tiene mensualidad (bailoterapia…). Vacío o 0 = sin precio */
   precio: z.number().min(0).max(1e12).nullish(),
   moneda: z.enum(['USD', 'VES', 'COP']).default('COP'),
+  /** % del precio que es del profesor (el resto, del gimnasio) */
+  pctEntrenador: z.number().min(0).max(100).default(50),
   /** Al crear: repetir la misma clase N semanas más */
   repetirSemanas: z.number().int().min(0).max(26).default(0),
 });
@@ -81,6 +83,7 @@ export const baseClases = () =>
       'c.serieId',
       'c.precio',
       'c.moneda',
+      'c.pctEntrenador',
       diaLocal.as('dia'),
       sql<string>`to_char(c.inicio at time zone ${sql.lit(TZ)}, 'HH24:MI')`.as('hora'),
       sql<number>`(select count(*)::int from clase_inscritos i where i.clase_id = c.id)`.as('inscritos'),
@@ -156,7 +159,7 @@ clasesRouter.get(
       .leftJoin('usuarios as u', 'u.id', 'i.pasoPor')
       .leftJoin('ventas as v', 'v.id', 'i.ventaId')
       .select([
-        'i.socioId',
+        's.id as socioId',
         'i.ventaId',
         'v.numero as ticket',
         'i.cobertura',
@@ -196,11 +199,32 @@ clasesRouter.get(
       c.planId,
       c.dia,
     );
+    // Vendidas sin cliente (como un producto): personas que van sin nombre
+    const sueltas = await db
+      .selectFrom('claseInscritos as i')
+      .innerJoin('ventas as v', 'v.id', 'i.ventaId')
+      .select(['v.numero', sql<number>`count(*)::int`.as('n')])
+      .where('i.claseId', '=', c.id)
+      .where('i.socioId', 'is', null)
+      .where('v.estado', '=', 'pagada')
+      .groupBy('v.numero')
+      .orderBy('v.numero')
+      .execute();
+    const sinNombre = sueltas.reduce((s, x) => s + x.n, 0);
+    const conNombrePagadas = inscritos.filter((i) => i.ventaId).length;
     res.json({
       ...c,
       esHoy: c.dia === hoy(),
       inscritos: inscritos.map((i) => ({ ...i, ...cob.get(i.socioId)! })),
       sugeridos,
+      /** Resumen de lo vendido y de cuántos van */
+      ventasClase: {
+        vendidas: conNombrePagadas + sinNombre,
+        conNombre: conNombrePagadas,
+        sinNombre,
+        ticketsSinNombre: sueltas.map((x) => ({ numero: x.numero, personas: x.n })),
+        personas: inscritos.length + sinNombre,
+      },
     });
   }),
 );
@@ -224,6 +248,7 @@ clasesRouter.post(
       color: b.color,
       precio: b.precio && b.precio > 0 ? b.precio : null,
       moneda: b.moneda,
+      pctEntrenador: b.pctEntrenador,
       serieId,
       creadoPor: u.id,
     }));
@@ -255,6 +280,7 @@ clasesRouter.put(
         ...(b.color !== undefined && { color: b.color }),
         ...(b.precio !== undefined && { precio: b.precio && b.precio > 0 ? b.precio : null }),
         ...(b.moneda !== undefined && { moneda: b.moneda }),
+        ...(b.pctEntrenador !== undefined && { pctEntrenador: b.pctEntrenador }),
       })
       .where('id', '=', id)
       .execute();

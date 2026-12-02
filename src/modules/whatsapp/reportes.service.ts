@@ -65,7 +65,7 @@ export async function textoReporteDiario(fecha: string) {
     ...(r.ventas.clases.cantidad ? [`   Clases: ${r.ventas.clases.cantidad} · ${f(r.ventas.clases.monto)}`] : []),
     r.ventas.abonos.cantidad ? `   Abonos a deudas: ${f(r.ventas.abonos.monto)}` : null,
     r.ventas.fiado > 0 ? `   📒 Quedó fiado: ${f(r.ventas.fiado)}` : null,
-    ...(r.ventas.personalizados.cantidad ? ['', `🤝 *Personalizados (de los entrenadores, no del gym)*`, `   ${r.ventas.personalizados.cantidad} · cobrado ${f(r.ventas.personalizados.cobrado)}`] : []),
+    ...(r.ventas.personalizados.cantidad ? ['', `🤝 *De los entrenadores (personalizados y su parte de las clases), no del gym*`, `   ${r.ventas.personalizados.cantidad} · cobrado ${f(r.ventas.personalizados.cobrado)}`] : []),
     '',
     '💳 *Cobrado por método*',
     ...r.ventas.porMetodo.map((m) => `   • ${m.nombre}: ${fmt(m.montoMoneda, m.moneda)}${m.moneda !== MONEDA_REF ? ` (≈ ${f(m.monto)})` : ''}`),

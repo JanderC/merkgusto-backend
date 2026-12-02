@@ -6,6 +6,7 @@ import { resumenAsistencia } from '../asistencia/asistencia.service.js';
 import { resumenTurnos } from '../caja/caja.service.js';
 import { pzCobrado, pzVendido } from '../personalizados/contabilidad.js';
 import { CATEGORIA_ENTREGA_PZ } from '../personalizados/personalizados.service.js';
+import { CATEGORIA_ENTREGA_CLASES } from '../clases/clases-cobro.js';
 
 const r = (n: unknown) => redondear(Number(n ?? 0), MONEDA_REF);
 
@@ -58,7 +59,7 @@ export async function resumenDia(fecha: string) {
       .selectFrom('cajaMovimientos')
       .select([
         sql<number>`coalesce(sum(monto_ref) filter (where tipo = 'ingreso'), 0)`.as('ingresos'),
-        sql<number>`coalesce(sum(monto_ref) filter (where tipo = 'egreso' and categoria <> ${CATEGORIA_ENTREGA_PZ}), 0)`.as('egresos'),
+        sql<number>`coalesce(sum(monto_ref) filter (where tipo = 'egreso' and categoria not in (${CATEGORIA_ENTREGA_PZ}, ${CATEGORIA_ENTREGA_CLASES})), 0)`.as('egresos'),
         sql<number>`count(*)`.as('n'),
       ])
       .where('anulado', '=', false)
