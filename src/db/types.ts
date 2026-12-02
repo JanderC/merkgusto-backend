@@ -281,6 +281,8 @@ export interface EntrenadoresTable {
   personalizadoMoneda: Generated<Moneda>;
   /** % de lo que paga el cliente que le corresponde al entrenador */
   personalizadoComision: ColumnType<number, number | string | undefined, number | string>;
+  /** Otros precios de personalizado (además del mensual y semanal principales) */
+  personalizadoTarifas: ColumnType<TarifaExtra[], string | undefined, string>;
 }
 
 export type PagoTipo = 'ninguno' | 'fijo' | 'por_hora' | 'por_clase';
@@ -667,6 +669,12 @@ export interface PersonalizadoPreciosTable {
   precio: ColumnType<string, number | string, number | string>;
   actualizadoPor: string | null;
   actualizadoEn: Generated<Date>;
+}
+
+export interface TarifaExtra {
+  periodo: 'meses' | 'semanas';
+  precio: number;
+  nombre?: string | null;
 }
 
 export interface DB {

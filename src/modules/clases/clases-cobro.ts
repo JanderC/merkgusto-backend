@@ -1,9 +1,8 @@
 /**
  * CLASES CON PRECIO (bailoterapia, funcional…)
  *
- *  • Cada clase puede tener precio. Quien no tiene mensualidad (ni el plan de la clase)
- *    la paga en caja como un renglón del ticket y queda inscrito con su pago.
- *  • Quien tiene mensualidad o el plan de la clase no paga: la caja lo avisa y no cobra doble.
+ *  • Cada clase puede tener precio. Se vende aparte, como un producto: la paga cualquiera,
+ *    tenga o no mensualidad, en caja como un renglón del ticket, y queda inscrito con su pago.
  *  • Al darle entrada, si pagó, queda "pagó su pase" con su ticket. Si la clase tiene precio,
  *    "pagó su pase" ya no se puede marcar sin cobro real: se cobra en caja o es cortesía.
  *  • Anular el ticket deja la inscripción sin pago.
@@ -12,7 +11,7 @@ import { sql } from 'kysely';
 import type { Db } from '../../db/index.js';
 import { badRequest, conflict, notFound } from '../../lib/http.js';
 import { hoy } from '../../lib/util.js';
-import { baseClases, coberturas } from './clases.routes.js';
+import { baseClases } from './clases.routes.js';
 
 /** Revisa la clase y arma el renglón del ticket (dentro de la transacción de la venta). */
 export async function prepararClase(trx: Db, socioId: string, claseId: number) {
@@ -23,10 +22,6 @@ export async function prepararClase(trx: Db, socioId: string, claseId: number) {
   const fila = await trx.selectFrom('clases').select(['precio', 'moneda', 'cupo']).where('id', '=', c.id).forUpdate().executeTakeFirstOrThrow();
   const precio = Number(fila.precio ?? 0);
   if (!(precio > 0)) throw badRequest(`La clase ${c.nombre} no tiene precio: ponle precio en Clases › editar, o déjalo pasar desde la clase`);
-  const cob = (await coberturas([socioId], c.planId, c.dia)).get(socioId)!;
-  if (cob.acceso !== 'sin_mensualidad') {
-    throw conflict(`Tiene ${cob.acceso === 'plan' ? 'el plan de la clase' : 'mensualidad'} vigente (${cob.plan}): la clase le sale incluida. Inscríbelo desde Clases, sin cobrar.`);
-  }
   const ins = await trx.selectFrom('claseInscritos').select(['id', 'ventaId']).where('claseId', '=', c.id).where('socioId', '=', socioId).executeTakeFirst();
   if (ins?.ventaId) throw conflict(`Ya pagó la clase ${c.nombre}`);
   if (!ins && fila.cupo) {

@@ -9,7 +9,8 @@ import { guardarArchivo } from '../archivos/archivos.service.js';
 import { getConfig } from '../configuracion/config.service.js';
 import { describirDuracion } from '../membresias/membresias.service.js';
 import { tasaVigente } from '../tasas/tasas.service.js';
-import { baseClases, coberturas, diaLocal } from '../clases/clases.routes.js';
+import { tarifasDe } from '../personalizados/personalizados.service.js';
+import { baseClases, diaLocal } from '../clases/clases.routes.js';
 import { hoy, sumarDias } from '../../lib/util.js';
 import { abrirTurno, anularMovimiento, anularVenta, cerrarTurno, registrarMovimiento, registrarVenta, resumenTurnos, vistaCiegaTurno } from './caja.service.js';
 import { listarDevoluciones, registrarDevolucion, ticketParaDevolucion } from './devoluciones.service.js';
@@ -60,7 +61,7 @@ posRouter.get(
       // Entrenamiento personalizado: entrenadores con tarifa
       db
         .selectFrom('entrenadores')
-        .select(['id', 'nombre', 'apellido', 'especialidad', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', sql<boolean>`foto is not null`.as('tieneFoto')])
+        .select(['id', 'nombre', 'apellido', 'especialidad', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoTarifas', sql<boolean>`foto is not null`.as('tieneFoto')])
         .where('activo', '=', true)
         .where('personalizadoPrecio', '>', 0 as never)
         .orderBy('nombre')
@@ -78,6 +79,8 @@ posRouter.get(
         moneda: e.personalizadoMoneda,
         mensual: Number(e.personalizadoPrecio),
         semanal: e.personalizadoSemanal !== null && Number(e.personalizadoSemanal) > 0 ? Number(e.personalizadoSemanal) : null,
+        /** Todos sus precios para elegir en caja (el principal primero) */
+        tarifas: tarifasDe(e),
       })),
       metodos,
       tasas: { usdVes: tasa.usdVes, usdCop: tasa.usdCop, vesCop: tasa.vesCop },
@@ -110,9 +113,9 @@ posRouter.get(
     if (q.socioId && visibles.length) {
       const ins = await db.selectFrom('claseInscritos').select(['claseId', 'ventaId']).where('socioId', '=', q.socioId).where('claseId', 'in', visibles.map((c) => c.id)).execute();
       for (const c of visibles) {
-        const cob = (await coberturas([q.socioId], c.planId, c.dia)).get(q.socioId)!;
+        // Se vende aparte, como un producto: la mensualidad no la cubre
         const i = ins.find((x) => x.claseId === c.id);
-        estado.set(c.id, { cubierto: cob.acceso === 'sin_mensualidad' ? null : (cob.plan ?? 'mensualidad'), pagado: !!i?.ventaId, inscrito: !!i });
+        estado.set(c.id, { cubierto: null, pagado: !!i?.ventaId, inscrito: !!i });
       }
     }
     res.json(

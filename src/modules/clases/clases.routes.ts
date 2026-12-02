@@ -383,14 +383,31 @@ export async function pasarAClase(
   if (ins.asistioEn) throw conflict('Ya entró a esta clase');
   const cob = (await coberturas([socioId], c.planId, c.dia)).get(socioId)!;
   const conPrecio = Number(c.precio ?? 0) > 0;
-  // Pagó la clase en caja → "pagó su pase" con su ticket (también lo puede dejar pasar el entrenador)
-  const cobertura = cob.acceso === 'plan' ? 'plan' : cob.acceso === 'mensualidad' ? 'mensualidad' : ins.ventaId ? 'pase' : por.entrenadorId ? undefined : b.cobertura;
+  // Clase con precio: se vende aparte (la mensualidad no la cubre). Entra quien la pagó, o como cortesía.
+  // Sin precio: entra con su plan o mensualidad, o pagando su pase / cortesía.
+  const cobertura = conPrecio
+    ? ins.ventaId
+      ? 'pase'
+      : por.entrenadorId
+        ? undefined
+        : b.cobertura === 'cortesia'
+          ? 'cortesia'
+          : undefined
+    : cob.acceso === 'plan'
+      ? 'plan'
+      : cob.acceso === 'mensualidad'
+        ? 'mensualidad'
+        : por.entrenadorId
+          ? undefined
+          : b.cobertura;
   if (!cobertura) {
     throw badRequest(
       por.entrenadorId
-        ? `No tiene mensualidad ni pagó la clase: que pase por recepción${conPrecio ? ' a pagarla' : ''}`
+        ? conPrecio
+          ? 'No ha pagado la clase: que pase por recepción a pagarla (se paga aparte de la mensualidad)'
+          : 'No tiene mensualidad: que pase por recepción a pagar su pase'
         : conPrecio
-          ? 'No tiene mensualidad: cóbrale la clase en caja o déjalo pasar como cortesía'
+          ? 'No ha pagado la clase: cóbrasela en caja (se paga aparte de la mensualidad) o déjalo pasar como cortesía'
           : 'No tiene mensualidad: indica si pagó su pase o si lo dejas pasar como cortesía',
     );
   }

@@ -33,9 +33,18 @@ await call('POST', '/pos/turno/abrir', {}, C);
 const ced = String(Date.now()).slice(-8);
 const nuevoSocio = async (n, i) => (await call('POST', '/socios', { nombre: n, apellido: `Pa ${sfx}`, telefono: '04141112233', cedula: `V${Number(ced) + i}` }, C)).j;
 const fin = async () => (await call('GET', `/finanzas/resumen?desde=${hoy}&hasta=${hoy}`, null, D)).j;
-const ent = (await call('POST', '/entrenadores', { nombre: `Yusep ${sfx}`, pin: '5511', pagoTipo: 'ninguno', pagoMoneda: 'COP', personalizadoPrecio: 100000, personalizadoSemanal: 25000, personalizadoMoneda: 'COP', personalizadoComision: 100 }, D)).j;
+const ent = (await call('POST', '/entrenadores', { nombre: `Yusep ${sfx}`, pin: '5511', pagoTipo: 'ninguno', pagoMoneda: 'COP', personalizadoPrecio: 100000, personalizadoSemanal: 25000, personalizadoMoneda: 'COP', personalizadoComision: 100, personalizadoTarifas: [{ periodo: 'semanas', precio: 20000, nombre: 'Estudiante' }, { periodo: 'meses', precio: 80000 }] }, D)).j;
 const pz = (extra = {}) => ({ tipo: 'personalizado', entrenadorId: ent.id, periodo: 'semanas', cantidad: 1, ...extra });
 const vender = (socioId, items, monto, parcial = false) => call('POST', '/pos/ventas', { socioId, items, pagos: [{ metodo: 'efectivo', moneda: 'COP', monto }], ...(parcial && { pagoParcial: true }) }, C);
+
+console.log('\n── Varios precios del entrenador');
+const catE = (await call('GET', '/pos/catalogo', null, C)).j.entrenadores.find((e) => e.id === ent.id);
+check(catE?.tarifas?.length === 4 && catE.tarifas.some((t) => t.periodo === 'semanas' && t.precio === 20000 && t.nombre === 'Estudiante'), 'en caja salen sus 4 precios (mes 100.000 y 80.000, semana 25.000 y 20.000)', catE?.tarifas);
+const libreC = await vender((await nuevoSocio('Libre', 9)).id, [pz({ precioEspecial: 18000 })], 18000);
+check(libreC.s === 400 && /no es uno de los precios/.test(libreC.j?.message), 'la recepción no puede inventar un precio (18.000 no está en la lista)', libreC.j);
+await call('POST', '/pos/turno/abrir', {}, D);
+const vD = await call('POST', '/pos/ventas', { socioId: (await nuevoSocio('Libre2', 10)).id, items: [pz({ precioEspecial: 18000 })], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 18000 }] }, D);
+check(vD.s === 201, 'administración sí puede poner un precio libre', vD.j);
 
 console.log('\n── Precio especial por cliente');
 const ana = await nuevoSocio('Ana', 1);

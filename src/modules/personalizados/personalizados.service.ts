@@ -44,6 +44,19 @@ export function semanaDelPeriodo(desde: string | null, hasta: string | null, h =
   return { semana: Math.min(de, Math.floor(diasEntre(desde, h) / 7) + 1), de };
 }
 
+/** Todos los precios del entrenador: el mensual y semanal principales y los extra (ej. estudiante). */
+export function tarifasDe(e: { personalizadoPrecio: unknown; personalizadoSemanal: unknown; personalizadoTarifas?: unknown }) {
+  const out: Array<{ periodo: PeriodoPersonalizado; precio: number; nombre: string | null; principal: boolean }> = [];
+  if (Number(e.personalizadoPrecio) > 0) out.push({ periodo: 'meses', precio: Number(e.personalizadoPrecio), nombre: null, principal: true });
+  if (Number(e.personalizadoSemanal) > 0) out.push({ periodo: 'semanas', precio: Number(e.personalizadoSemanal), nombre: null, principal: true });
+  for (const t of (Array.isArray(e.personalizadoTarifas) ? e.personalizadoTarifas : []) as Array<{ periodo: PeriodoPersonalizado; precio: number; nombre?: string | null }>) {
+    if ((t.periodo === 'meses' || t.periodo === 'semanas') && Number(t.precio) > 0 && !out.some((x) => x.periodo === t.periodo && x.precio === Number(t.precio))) {
+      out.push({ periodo: t.periodo, precio: Number(t.precio), nombre: t.nombre ?? null, principal: false });
+    }
+  }
+  return out.sort((a, b) => (a.periodo === b.periodo ? b.precio - a.precio : a.periodo === 'meses' ? -1 : 1));
+}
+
 /** Precios especiales de un cliente (por entrenador y periodo). */
 export async function preciosEspeciales(socioId: string) {
   const filas = await db.selectFrom('personalizadoPrecios').select(['entrenadorId', 'periodo', 'precio']).where('socioId', '=', socioId).execute();
@@ -58,7 +71,7 @@ const diaMes = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString(
 export async function tarifaDe(dbx: Db, entrenadorId: string, periodo: PeriodoPersonalizado) {
   const e = await dbx
     .selectFrom('entrenadores')
-    .select(['id', 'nombre', 'apellido', 'activo', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision'])
+    .select(['id', 'nombre', 'apellido', 'activo', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision', 'personalizadoTarifas'])
     .where('id', '=', entrenadorId)
     .executeTakeFirst();
   if (!e || !e.activo) throw badRequest('Ese entrenador no está activo');
@@ -92,6 +105,14 @@ export async function prepararPersonalizado(trx: Db, socioId: string, it: ItemPe
   if (it.precioEspecial !== undefined) {
     const nuevo = it.precioEspecial === null ? t.tarifa : redondear(it.precioEspecial, t.moneda);
     if (!(nuevo > 0)) throw badRequest('El precio especial debe ser mayor a cero');
+    // La recepción solo puede usar los precios que el dueño puso al entrenador; un precio libre es de administración
+    const permitidos = tarifasDe(t.entrenador).filter((x) => x.periodo === it.periodo).map((x) => x.precio);
+    if (!permitidos.includes(nuevo)) {
+      const u = usuarioId ? await trx.selectFrom('usuarios').select('rol').where('id', '=', usuarioId).executeTakeFirst() : null;
+      if (u?.rol !== 'dueno' && u?.rol !== 'admin_caja') {
+        throw badRequest(`${fmt(nuevo, t.moneda)} no es uno de los precios de ${t.nombre}. Elige uno de sus precios o pídele a administración que lo agregue en Entrenadores.`);
+      }
+    }
     const antes = unitario;
     if (nuevo === t.tarifa) {
       await trx.deleteFrom('personalizadoPrecios').where('socioId', '=', socioId).where('entrenadorId', '=', it.entrenadorId).where('periodo', '=', it.periodo).execute();

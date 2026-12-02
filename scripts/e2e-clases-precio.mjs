@@ -38,8 +38,8 @@ const nuevoSocio = async (n, i) => (await call('POST', '/socios', { nombre: n, a
 const cobrarClase = (socioId, claseId, monto = 10000) => call('POST', '/pos/ventas', { socioId, items: [{ tipo: 'clase', claseId }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto }] }, C);
 
 console.log('\n── Clase con precio');
-const cl = await call('POST', '/clases', { nombre: `Bailoterapia ${sfx}`, fecha: manana, hora: '19:00', duracionMin: 60, cupo: 2, precio: 10000, moneda: 'COP' }, C);
-check(cl.s === 201 && Number(cl.j.precio) === 10000 && cl.j.moneda === 'COP', 'la recepción crea Bailoterapia a $10.000', cl.j);
+const cl = await call('POST', '/clases', { nombre: `Bailoterapia ${sfx}`, fecha: manana, hora: '19:00', duracionMin: 60, cupo: 3, precio: 10000, moneda: 'COP' }, C);
+check(cl.s === 201 && Number(cl.j.precio) === 10000 && cl.j.moneda === 'COP', 'la recepción crea Bailoterapia a $10.000 (cupo 3)', cl.j);
 const clase = cl.j;
 const sinPrecio = (await call('POST', '/clases', { nombre: `Funcional ${sfx}`, fecha: manana, hora: '07:00' }, C)).j;
 check(sinPrecio.precio === null, 'una clase puede no tener precio');
@@ -61,19 +61,19 @@ const posAna = (await call('GET', `/pos/clases?socioId=${ana.id}`, null, C)).j.f
 check(posAna?.pagado === true, 'la caja muestra que ya la pagó', posAna);
 check((await call('DELETE', `/clases/${clase.id}/inscritos/${ana.id}`, null, C)).s === 409, 'no se quita de la lista a quien pagó (hay que anular el ticket)');
 
-console.log('\n── Quien tiene mensualidad no paga');
+console.log('\n── La mensualidad no cubre la clase: se paga aparte');
 const cat = (await call('GET', '/pos/catalogo', null, C)).j;
 const mensual = cat.planes.find((p) => p.personas === 1 && p.accesoLector && p.tipoDuracion === 'meses');
 const beto = await nuevoSocio('Beto', 2);
 await call('POST', '/pos/ventas', { socioId: beto.id, items: [{ tipo: 'membresia', id: mensual.id }], pagos: [{ metodo: 'efectivo', moneda: mensual.moneda, monto: Number(mensual.precio) }] }, C);
 const vb = await cobrarClase(beto.id, clase.id);
-check(vb.s === 409 && /incluida/.test(vb.j?.message), 'a Beto (con mensualidad) no se le cobra: le sale incluida', vb.j);
+check(vb.s === 201, 'Beto tiene mensualidad y aun así paga la clase (se vende aparte)', vb.j);
 const posBeto = (await call('GET', `/pos/clases?socioId=${beto.id}`, null, C)).j.find((c) => c.id === clase.id);
-check(!!posBeto?.cubierto, 'la caja lo muestra como cubierto', posBeto);
+check(posBeto?.pagado === true && !posBeto.cubierto, 'la caja lo muestra como pagado, no como cubierto', posBeto);
 
 console.log('\n── Cupo');
 const caro = await nuevoSocio('Caro', 3);
-check((await cobrarClase(caro.id, clase.id)).s === 201, 'Caro paga (2 de 2)');
+check((await cobrarClase(caro.id, clase.id)).s === 201, 'Caro paga (3 de 3)');
 const dani = await nuevoSocio('Dani', 4);
 const vd = await cobrarClase(dani.id, clase.id);
 check(vd.s === 409 && /Cupo lleno/.test(vd.j?.message), 'con el cupo lleno no se cobra', vd.j);
@@ -102,6 +102,11 @@ const pf = await call('POST', `/clases/${hoyCl.id}/inscritos/${fer.id}/pasar`, {
 check(pf.s === 400 && /cóbrasela en caja/.test(pf.j?.message), 'con precio, "ya pagó" sin cobro real no se acepta', pf.j);
 check((await call('POST', `/clases/${hoyCl.id}/inscritos/${fer.id}/pasar`, { cobertura: 'cortesia' }, C)).s === 200, 'cortesía sí (queda en auditoría)');
 check((await cobrarClase(eva.id, hoyCl.id, 8000)).s === 201, 'Eva paga la clase de hoy');
+const gus = await nuevoSocio('Gus', 7);
+await call('POST', '/pos/ventas', { socioId: gus.id, items: [{ tipo: 'membresia', id: mensual.id }], pagos: [{ metodo: 'efectivo', moneda: mensual.moneda, monto: Number(mensual.precio) }] }, C);
+await call('POST', `/clases/${hoyCl.id}/inscritos`, { socioIds: [gus.id] }, C);
+const pg = await call('POST', `/clases/${hoyCl.id}/inscritos/${gus.id}/pasar`, {}, C);
+check(pg.s === 400 && /se paga aparte/.test(pg.j?.message), 'con mensualidad pero sin pagar la clase no entra', pg.j);
 const pe = await call('POST', `/clases/${hoyCl.id}/inscritos/${eva.id}/pasar`, {}, C);
 check(pe.s === 200 && pe.j.cobertura === 'pase', 'al darle entrada queda "pagó su pase" sola', pe.j);
 

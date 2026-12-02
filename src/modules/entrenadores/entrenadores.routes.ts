@@ -113,6 +113,7 @@ admin.get(
           'personalizadoSemanal',
           'personalizadoMoneda',
           'personalizadoComision',
+          'personalizadoTarifas',
           'usuario',
           'ultimoAcceso',
           sql<boolean>`password_hash is not null`.as('tieneAcceso'),
@@ -144,6 +145,11 @@ const entrenadorSchema = z.object({
   personalizadoSemanal: z.number().min(0).max(1e12).nullish(),
   personalizadoMoneda: z.enum(['USD', 'VES', 'COP']).optional(),
   personalizadoComision: z.number().min(0).max(100).optional(),
+  /** Otros precios (ej. Mensual estudiante 80.000, Semanal 20.000) */
+  personalizadoTarifas: z
+    .array(z.object({ periodo: z.enum(['meses', 'semanas']), precio: z.number().positive().max(1e12), nombre: z.string().trim().max(30).nullish().transform((v) => v || null) }))
+    .max(10, 'Máximo 10 precios extra')
+    .optional(),
 });
 
 admin.post(
@@ -169,6 +175,7 @@ admin.post(
         personalizadoSemanal: b.personalizadoSemanal || null,
         ...(b.personalizadoMoneda && { personalizadoMoneda: b.personalizadoMoneda }),
         ...(b.personalizadoComision !== undefined && { personalizadoComision: b.personalizadoComision }),
+        ...(b.personalizadoTarifas && { personalizadoTarifas: JSON.stringify(b.personalizadoTarifas) }),
       })
       .returning(['id', 'codigo', 'nombre'])
       .executeTakeFirstOrThrow();
@@ -183,11 +190,11 @@ admin.put(
     const b = parse(entrenadorSchema.partial().extend({ pin: z.string().regex(/^\d{4,6}$/).optional() }), req.body);
     const prev = await db
       .selectFrom('entrenadores')
-      .select(['id', 'foto', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision'])
+      .select(['id', 'foto', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision', 'personalizadoTarifas'])
       .where('id', '=', req.params.id!)
       .executeTakeFirst();
     if (!prev) throw notFound('Entrenador no encontrado');
-    const { pin, horario, personalizadoPrecio, personalizadoSemanal, ...rest } = b;
+    const { pin, horario, personalizadoPrecio, personalizadoSemanal, personalizadoTarifas, ...rest } = b;
     const tarifa = {
       ...(personalizadoPrecio !== undefined && { personalizadoPrecio: personalizadoPrecio || null }),
       ...(personalizadoSemanal !== undefined && { personalizadoSemanal: personalizadoSemanal || null }),
@@ -200,20 +207,22 @@ admin.put(
         ...(horario && { horario: JSON.stringify(horario) }),
         ...(pin && { pinHash: await bcrypt.hash(pin, 10) }),
         ...tarifa,
+        ...(personalizadoTarifas && { personalizadoTarifas: JSON.stringify(personalizadoTarifas) }),
         ...(fotoCambio && { bioEstado: b.foto ? 'pendiente' : 'sin_rostro', bioError: null }),
       })
       .where('id', '=', prev.id)
       .execute();
     // La tarifa del personalizado es dinero: queda auditada
-    const antes = { precio: prev.personalizadoPrecio, semanal: prev.personalizadoSemanal, moneda: prev.personalizadoMoneda, comision: Number(prev.personalizadoComision) };
+    const antes = { precio: prev.personalizadoPrecio, semanal: prev.personalizadoSemanal, moneda: prev.personalizadoMoneda, comision: Number(prev.personalizadoComision), otros: prev.personalizadoTarifas };
     const despues = {
       precio: tarifa.personalizadoPrecio !== undefined ? tarifa.personalizadoPrecio : prev.personalizadoPrecio,
       semanal: tarifa.personalizadoSemanal !== undefined ? tarifa.personalizadoSemanal : prev.personalizadoSemanal,
       moneda: b.personalizadoMoneda ?? prev.personalizadoMoneda,
       comision: b.personalizadoComision ?? Number(prev.personalizadoComision),
+      otros: personalizadoTarifas ?? prev.personalizadoTarifas,
     };
     const n = (x: unknown) => (x === null || x === undefined ? null : Number(x));
-    if (n(antes.precio) !== n(despues.precio) || n(antes.semanal) !== n(despues.semanal) || antes.moneda !== despues.moneda || antes.comision !== despues.comision) {
+    if (n(antes.precio) !== n(despues.precio) || n(antes.semanal) !== n(despues.semanal) || antes.moneda !== despues.moneda || antes.comision !== despues.comision || JSON.stringify(antes.otros) !== JSON.stringify(despues.otros)) {
       await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: 'entrenador.tarifa_personalizado', detalle: JSON.stringify({ entrenadorId: prev.id, antes, despues }) }).execute();
     }
     if (fotoCambio || b.activo !== undefined || b.nombre) await encolarEntrenador(prev.id);
