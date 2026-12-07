@@ -101,24 +101,69 @@ lectorRouter.post(
 );
 
 /**
- * Apertura manual desde recepción, siempre auditada con quién la hizo:
- *  • con motivo escrito (visita, técnico…), o
- *  • para un cliente que entra por recepción (pase diario / rutina): debe tener plan vigente
- *    y su entrada registrada en los últimos 30 minutos.
+ * La puerta solo se abre cuando alguien PAGÓ (siempre auditado, con quién la abrió):
+ *  • con un ticket pagado hace menos de 60 min que tenga un día / rutina (plan sin lector) o una clase:
+ *    se puede abrir tantas veces como personas pagaron;
+ *  • para un cliente con plan vigente que ya registró su entrada (ej. su rostro no lo reconoce);
+ *  • por motivo escrito (técnico, emergencia…): solo dueño o administración.
  */
+const MINUTOS_TICKET = 60;
+
+/** Tickets recientes que dan derecho a abrir la puerta, con cuántas aperturas les quedan. */
+async function ticketsConPuerta(ventaId?: string) {
+  let q = db
+    .selectFrom('ventas as v')
+    .innerJoin('ventaItems as i', 'i.ventaId', 'v.id')
+    .leftJoin('planes as p', (j) => j.onRef('p.id', '=', 'i.referenciaId').on('i.tipo', '=', 'membresia'))
+    .leftJoin('socios as s', 's.id', 'v.socioId')
+    .select([
+      'v.id',
+      'v.numero',
+      'v.creadoEn',
+      sql<string | null>`nullif(trim(coalesce(s.nombre, '') || ' ' || coalesce(s.apellido, '')), '')`.as('cliente'),
+      sql<string>`string_agg(i.descripcion, ', ')`.as('detalle'),
+      // Personas que pagaron entrar: clases (cantidad) y planes sin lector (una por persona del plan)
+      sql<number>`sum(case when i.tipo = 'clase' then i.cantidad when i.tipo = 'membresia' and p.acceso_lector = false then greatest(coalesce(jsonb_array_length(i.datos::jsonb -> 'socios'), 1), 1) else 0 end)::int`.as('personas'),
+      sql<number>`(select count(*)::int from auditoria a where a.accion = 'puerta.abierta' and a.detalle->>'ventaId' = v.id::text)`.as('usadas'),
+    ])
+    .where('v.estado', '=', 'pagada')
+    .where('v.creadoEn', '>', sql<Date>`now() - (${MINUTOS_TICKET} || ' minutes')::interval`)
+    .groupBy(['v.id', 'v.numero', 'v.creadoEn', 's.nombre', 's.apellido'])
+    .orderBy('v.creadoEn', 'desc');
+  if (ventaId) q = q.where('v.id', '=', ventaId);
+  const filas = await q.execute();
+  return filas.filter((f) => Number(f.personas) > 0).map((f) => ({ ...f, personas: Number(f.personas), usadas: Number(f.usadas), quedan: Math.max(0, Number(f.personas) - Number(f.usadas)) }));
+}
+
+lectorRouter.get(
+  '/puerta/tickets',
+  ah(async (_req, res) => {
+    res.json(await ticketsConPuerta());
+  }),
+);
+
 lectorRouter.post(
   '/abrir-puerta',
   ah(async (req, res) => {
     const b = parse(
       z.union([
+        z.object({ ventaId: z.string().uuid() }),
         z.object({ socioId: z.string().uuid() }),
         z.object({ motivo: z.string({ required_error: 'Escribe por qué abres la puerta' }).trim().min(4, 'Escribe por qué abres la puerta').max(200) }),
       ]),
       req.body,
     );
+    const u = usuarioActual(req);
     let motivo: string;
     let socioId: string | null = null;
-    if ('socioId' in b) {
+    let ventaId: string | null = null;
+    if ('ventaId' in b) {
+      const [t] = await ticketsConPuerta(b.ventaId);
+      if (!t) throw badRequest(`Ese ticket no da entrada: debe ser un día, una rutina o una clase cobrados hace menos de ${MINUTOS_TICKET} minutos`);
+      if (t.quedan <= 0) throw badRequest(`Con el ticket #${t.numero} ya se abrió la puerta ${t.usadas} vez(es) (pagaron ${t.personas})`);
+      ventaId = t.id;
+      motivo = `Ticket #${t.numero}: ${t.detalle}${t.cliente ? ` · ${t.cliente}` : ''}`;
+    } else if ('socioId' in b) {
       const s = await db.selectFrom('socios').select(['id', 'nombre', 'apellido', 'activo']).where('id', '=', b.socioId).executeTakeFirst();
       if (!s) throw notFound('Cliente no encontrado');
       const v = await vigenciaSocio(s.id);
@@ -134,9 +179,11 @@ lectorRouter.post(
       socioId = s.id;
       motivo = `Entrada de ${`${s.nombre} ${s.apellido}`.trim()} · ${v.plan ?? 'plan'}`;
     } else {
+      // Sin cobro: solo dueño o administración (técnico, emergencia…)
+      if (u.rol !== 'dueno' && u.rol !== 'admin_caja') throw badRequest('La puerta se abre al cobrar: cobra el día, la rutina o la clase y ábrela desde el ticket');
       motivo = b.motivo;
     }
-    const auditar = (accion: string) => db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion, detalle: JSON.stringify({ motivo, socioId }) }).execute();
+    const auditar = (accion: string) => db.insertInto('auditoria').values({ usuarioId: u.id, accion, detalle: JSON.stringify({ motivo, socioId, ventaId }) }).execute();
     try {
       await accessControl.openDoor();
     } catch (e) {

@@ -67,6 +67,10 @@ function describir(accion: string, d: Det, n: Nombres): string {
       return `Anuló una cortesía de ${socio}`;
     case 'venta.anulada':
       return `Anuló el ticket #${s(d.numero)} (${dinero(d.totalRef, 'COP')})${motivo}`;
+    case 'puerta.abierta':
+      return `Abrió la puerta · ${s(d.motivo)}`;
+    case 'puerta.apertura_fallida':
+      return `Intentó abrir la puerta y el lector no respondió · ${s(d.motivo)}`;
     case 'venta.pago_corregido':
       return `Corrigió el pago del ticket #${s(d.numero)}: ${s(d.antes)} → ${s(d.ahora)}${motivo}`;
     case 'movimiento.anulado':

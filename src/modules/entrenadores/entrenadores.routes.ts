@@ -9,7 +9,7 @@ import { gestionCaja, usuarioActual } from '../../middleware/auth.js';
 import { encolarEntrenador } from '../biometric/biometric-sync.service.js';
 import { FACE_MAX_BYTES } from '../biometric/dto/access-control.dto.js';
 import { marcar, reportePeriodo, solicitarPermiso, tableroHoy, verificarPin } from './entrenadores.service.js';
-import { anularPago, historialPagos, nomina, registrarPago } from './nomina.service.js';
+import { anularPago, detallePagos, historialPagos, nomina, registrarPago } from './nomina.service.js';
 
 export const entrenadoresRouter = Router();
 
@@ -406,6 +406,15 @@ admin.get(
   ah(async (req, res) => {
     const q = parse(z.object({ desde: fechaQ, hasta: fechaQ }), req.query);
     res.json(await nomina(q.desde, q.hasta));
+  }),
+);
+
+/** Detalle de pagos de un entrenador: clases que dio y cada cobro fila por fila (con si ya se le pagó). */
+admin.get(
+  '/pagos/detalle',
+  ah(async (req, res) => {
+    const q = parse(z.object({ entrenadorId: z.string().uuid(), desde: fechaQ, hasta: fechaQ }), req.query);
+    res.json(await detallePagos(q.entrenadorId, q.desde, q.hasta));
   }),
 );
 

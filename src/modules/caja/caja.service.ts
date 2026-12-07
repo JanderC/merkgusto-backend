@@ -377,6 +377,7 @@ export async function registrarVenta(
 
   // Comprobante para la cajera (necesita saber cuánto cobró y cuánto devolver)
   return {
+    id: r.venta.id,
     numero: r.venta.numero,
     fecha: r.venta.creadoEn,
     totales: r.totales,
