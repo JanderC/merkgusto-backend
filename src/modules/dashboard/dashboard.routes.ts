@@ -6,6 +6,11 @@ import { ah, parse } from '../../lib/http.js';
 import { hoy, round2, sumarDias } from '../../lib/util.js';
 import { resumenTurnos } from '../caja/caja.service.js';
 import { resumenDia } from './resumen.service.js';
+import type { Moneda } from '../../db/types.js';
+import { convertir, fmt, MONEDA_REF } from '../../lib/monedas.js';
+import { describirDuracion } from '../membresias/membresias.service.js';
+import { pzCobrado, pzVendido } from '../personalizados/contabilidad.js';
+import { getTasas } from '../tasas/tasas.service.js';
 
 /** Panel y reportes: solo dueño (se monta con soloDueno). */
 export const dashboardRouter = Router();
@@ -33,7 +38,9 @@ dashboardRouter.get(
         .selectFrom(sql<{ d: string }>`generate_series(${desde}::date, ${h}::date, '1 day')`.as('g'))
         .select([
           sql<string>`to_char(g, 'YYYY-MM-DD')`.as('fecha'),
-          sql<number>`coalesce((select sum(v.total_ref) from ventas v where v.estado = 'pagada' and v.creado_en::date = g::date), 0)`.as('ingresos'),
+          // Del gimnasio: sin personalizados ni la parte de los profesores de las clases
+          sql<number>`coalesce((select sum(v.total_ref - ${pzVendido}) from ventas v where v.estado = 'pagada' and v.creado_en::date = g::date), 0)`.as('ingresos'),
+          sql<number>`(select count(*) from ventas v where v.estado = 'pagada' and v.creado_en::date = g::date)`.as('ventas'),
           sql<number>`(select count(distinct a.socio_id) from asistencias a where a.resultado = 'permitido' and a.fecha_hora::date = g::date)`.as('personas'),
         ])
         .orderBy('fecha')
@@ -82,12 +89,15 @@ dashboardRouter.get(
   ah(async (req, res) => {
     const f = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
     const q = parse(z.object({ desde: f, hasta: f }), req.query);
-    const [serie, metodos, top, cajeros, turnos] = await Promise.all([
+    const enRango = sql<boolean>`v.creado_en::date between ${q.desde}::date and ${q.hasta}::date`;
+    const [serie, metodos, top, cajeros, turnos, totales, vendido, pzPagados, clasesVendidas] = await Promise.all([
       db
         .selectFrom(sql<{ d: string }>`generate_series(${q.desde}::date, ${q.hasta}::date, '1 day')`.as('g'))
         .select([
           sql<string>`to_char(g, 'YYYY-MM-DD')`.as('fecha'),
-          sql<number>`coalesce((select sum(v.total_ref) from ventas v where v.estado = 'pagada' and v.creado_en::date = g::date), 0)`.as('ingresos'),
+          // Del gimnasio: sin personalizados ni la parte de los profesores de las clases
+          sql<number>`coalesce((select sum(v.total_ref - ${pzVendido}) from ventas v where v.estado = 'pagada' and v.creado_en::date = g::date), 0)`.as('ingresos'),
+          sql<number>`(select count(*) from ventas v where v.estado = 'pagada' and v.creado_en::date = g::date)`.as('ventas'),
           sql<number>`(select count(distinct a.socio_id) from asistencias a where a.resultado = 'permitido' and a.fecha_hora::date = g::date)`.as('personas'),
         ])
         .orderBy('fecha')
@@ -125,13 +135,112 @@ dashboardRouter.get(
         .orderBy(sql`sum(v.total_ref)`, 'desc')
         .execute(),
       resumenTurnos({ desde: q.desde, hasta: q.hasta }),
+      // Totales del periodo: ventas, lo del gimnasio y lo de los entrenadores
+      db
+        .selectFrom('ventas as v')
+        .select([
+          sql<number>`count(*) filter (where v.estado = 'pagada')`.as('ventas'),
+          sql<number>`count(*) filter (where v.estado = 'anulada')`.as('anuladas'),
+          sql<number>`coalesce(sum(v.total_ref - ${pzVendido}) filter (where v.estado = 'pagada'), 0)`.as('vendidoGym'),
+          sql<number>`coalesce(sum(v.pagado_ref - ${pzCobrado}) filter (where v.estado = 'pagada'), 0)`.as('cobradoGym'),
+          sql<number>`coalesce(sum(${pzCobrado}) filter (where v.estado = 'pagada'), 0)`.as('entrenadores'),
+        ])
+        .where(enRango)
+        .executeTakeFirstOrThrow(),
+      // Todo lo que se vendió (no solo lo más vendido)
+      db
+        .selectFrom('ventaItems as i')
+        .innerJoin('ventas as v', 'v.id', 'i.ventaId')
+        .select(['i.tipo', sql<string>`case when i.tipo = 'abono' then 'Abonos a deudas' else regexp_replace(i.descripcion, ' · (sin cliente|precio especial)$', '') end`.as('descripcion'), sql<number>`sum(i.cantidad)`.as('cantidad'), sql<number>`sum(i.subtotal_ref)`.as('monto')])
+        .where('v.estado', '=', 'pagada')
+        .where(enRango)
+        .groupBy(['i.tipo', sql`case when i.tipo = 'abono' then 'Abonos a deudas' else regexp_replace(i.descripcion, ' · (sin cliente|precio especial)$', '') end`])
+        .orderBy('i.tipo')
+        .orderBy(sql`sum(i.subtotal_ref)`, 'desc')
+        .execute(),
+      // Personalizados pagados en el periodo (quién, con quién, cuánto y hasta cuándo)
+      db
+        .selectFrom('personalizados as p')
+        .innerJoin('ventas as v', 'v.id', 'p.ventaId')
+        .innerJoin('socios as s', 's.id', 'p.socioId')
+        .innerJoin('entrenadores as e', 'e.id', 'p.entrenadorId')
+        .select([
+          'p.id',
+          'v.numero as ticket',
+          'v.creadoEn as fecha',
+          sql<string>`trim(s.nombre || ' ' || s.apellido)`.as('cliente'),
+          'p.entrenadorId',
+          sql<string>`trim(e.nombre || ' ' || e.apellido)`.as('entrenador'),
+          'p.tipoDuracion',
+          'p.cantidad',
+          'p.precio',
+          'p.moneda',
+          sql<string>`p.fecha_inicio::text`.as('desde'),
+          sql<string>`p.fecha_fin::text`.as('hasta'),
+          sql<boolean>`exists (select 1 from deudas d where d.venta_id = p.venta_id and d.estado = 'pendiente')`.as('debe'),
+          sql<boolean>`p.entrenador_pago_id is not null`.as('pagadoEntrenador'),
+        ])
+        .where('v.estado', '=', 'pagada')
+        .where('p.estado', '=', 'activa')
+        .where(enRango)
+        .orderBy('v.creadoEn', 'desc')
+        .execute(),
+      // Clases vendidas en el periodo (con nombre y sin cliente) y lo que le toca a cada parte
+      db
+        .selectFrom('ventaItems as i')
+        .innerJoin('ventas as v', 'v.id', 'i.ventaId')
+        .innerJoin('clases as c', 'c.id', 'i.referenciaId')
+        .leftJoin('entrenadores as e', 'e.id', 'c.entrenadorId')
+        .select([
+          'c.id',
+          'c.nombre',
+          sql<string>`to_char(c.inicio at time zone 'America/Caracas', 'YYYY-MM-DD HH24:MI')`.as('cuando'),
+          sql<string | null>`nullif(trim(coalesce(e.nombre, '') || ' ' || coalesce(e.apellido, '')), '')`.as('profesor'),
+          sql<number>`sum(i.cantidad)`.as('personas'),
+          sql<number>`sum(i.subtotal_ref)`.as('monto'),
+          sql<number>`sum(i.subtotal_ref * coalesce((i.datos->>'pctEntrenador')::numeric, 0) / 100)`.as('profesorMonto'),
+        ])
+        .where('i.tipo', '=', 'clase')
+        .where('v.estado', '=', 'pagada')
+        .where(enRango)
+        .groupBy(['c.id', 'c.nombre', 'c.inicio', 'e.nombre', 'e.apellido'])
+        .orderBy('c.inicio')
+        .execute(),
     ]);
+    const tPz = await getTasas();
+    const pzRef = (n: number, m: Moneda) => round2(convertir(n, m, MONEDA_REF, tPz));
     const cerrados = turnos.filter((t) => t.estado !== 'abierto');
     res.json({
       serie: serie.map((s) => ({ ...s, ingresos: round2(Number(s.ingresos)), personas: Number(s.personas) })),
       metodos: metodos.map((m) => ({ nombre: m.nombre, moneda: m.moneda, montoMoneda: Number(m.montoMoneda), monto: round2(Number(m.monto)), n: Number(m.n) })),
       top: top.map((t) => ({ ...t, cantidad: Number(t.cantidad), monto: round2(Number(t.monto)) })),
       cajeros: cajeros.map((c) => ({ nombre: c.nombre, monto: round2(Number(c.monto)), n: Number(c.n) })),
+      totales: {
+        ventas: Number(totales.ventas),
+        anuladas: Number(totales.anuladas),
+        vendidoGym: round2(Number(totales.vendidoGym)),
+        cobradoGym: round2(Number(totales.cobradoGym)),
+        entrenadores: round2(Number(totales.entrenadores)),
+      },
+      vendido: vendido.map((x) => ({ tipo: x.tipo, descripcion: x.descripcion, cantidad: Number(x.cantidad), monto: round2(Number(x.monto)) })),
+      personalizados: pzPagados.map((p) => ({
+        id: p.id,
+        ticket: p.ticket,
+        fecha: p.fecha,
+        cliente: p.cliente,
+        entrenadorId: p.entrenadorId,
+        entrenador: p.entrenador,
+        periodo: describirDuracion({ tipoDuracion: p.tipoDuracion, cantidad: p.cantidad }),
+        precio: Number(p.precio),
+        moneda: p.moneda,
+        precioTexto: fmt(Number(p.precio), p.moneda),
+        montoRef: pzRef(Number(p.precio), p.moneda),
+        desde: p.desde,
+        hasta: p.hasta,
+        debe: p.debe,
+        pagadoEntrenador: p.pagadoEntrenador,
+      })),
+      clases: clasesVendidas.map((c) => ({ id: c.id, nombre: c.nombre, cuando: c.cuando, profesor: c.profesor, personas: Number(c.personas), monto: round2(Number(c.monto)), profesorMonto: round2(Number(c.profesorMonto)), gimnasioMonto: round2(Number(c.monto) - Number(c.profesorMonto)) })),
       cierres: {
         cantidad: cerrados.length,
         faltantes: round2(cerrados.filter((t) => t.diferencia < 0).reduce((s, t) => s + t.diferencia, 0)),
