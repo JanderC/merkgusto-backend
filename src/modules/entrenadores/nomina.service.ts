@@ -14,6 +14,7 @@ import { CATEGORIA_ENTREGA_CLASES, clasesPorLiquidar } from '../clases/clases-co
 import { getTasas } from '../tasas/tasas.service.js';
 import { describirDuracion } from '../membresias/membresias.service.js';
 import { reportePeriodo } from './entrenadores.service.js';
+import { adelantosPendientes } from './adelantos.service.js';
 
 export const CATEGORIA_NOMINA = 'Entrenadores';
 export const TIPOS_PAGO: Record<PagoTipo, string> = { ninguno: 'Sin pago configurado', fijo: 'Monto fijo por periodo', por_hora: 'Por hora trabajada', por_clase: 'Por clase dictada' };
@@ -52,6 +53,8 @@ export async function nomina(desde: string, hasta: string) {
   const pz = await porLiquidar(db, lista.map((e) => e.id), hasta, (id) => lista.find((e) => e.id === id)!.pagoMoneda, tasas);
   // Su parte de las clases cobradas (la otra parte es del gimnasio)
   const cl = await clasesPorLiquidar(db, lista.map((e) => e.id), hasta, (id) => lista.find((e) => e.id === id)!.pagoMoneda, tasas);
+  // Lo que ya se llevó desde la caja (se le descuenta)
+  const ad = await adelantosPendientes(db, lista.map((e) => e.id), (id) => lista.find((e) => e.id === id)!.pagoMoneda, tasas);
   // Clases con precio que dio en el periodo: cuántas, cuántos estudiantes pagaron y su parte
   const dadas = await db
     .selectFrom('clases as c')
@@ -65,7 +68,7 @@ export async function nomina(desde: string, hasta: string) {
     .groupBy(['c.entrenadorId', 'i.moneda'])
     .execute();
   return lista
-    .filter((e) => e.activo || pagos.some((p) => p.entrenadorId === e.id) || (pz.get(e.id)?.listos.length ?? 0) > 0 || (cl.get(e.id)?.listos.length ?? 0) > 0)
+    .filter((e) => e.activo || pagos.some((p) => p.entrenadorId === e.id) || (pz.get(e.id)?.listos.length ?? 0) > 0 || (cl.get(e.id)?.listos.length ?? 0) > 0 || (ad.get(e.id)?.detalle.length ?? 0) > 0)
     .map((e) => {
       const rep = reporte.find((r) => r.id === e.id);
       const horas = rep?.horas ?? 0;
@@ -75,10 +78,11 @@ export async function nomina(desde: string, hasta: string) {
       const pagado = pagos.filter((p) => p.entrenadorId === e.id);
       const p = pz.get(e.id)!;
       const c = cl.get(e.id)!;
+      const a = ad.get(e.id)!;
       const misDadas = dadas.filter((d) => d.entrenadorId === e.id);
       const parteDadas = redondear(misDadas.reduce((s2, d) => s2 + convertir(Number(d.parte), (d.moneda ?? e.pagoMoneda) as Moneda, e.pagoMoneda, tasas), 0), e.pagoMoneda);
       const montoBase = redondear(base, e.pagoMoneda);
-      const total = redondear(montoBase + p.monto + c.monto, e.pagoMoneda);
+      const total = redondear(montoBase + p.monto + c.monto - a.monto, e.pagoMoneda);
       return {
         id: e.id,
         nombre: `${e.nombre} ${e.apellido}`.trim(),
@@ -120,6 +124,8 @@ export async function nomina(desde: string, hasta: string) {
           retenidos: c.retenidos.length,
           detalle: [...c.listos.map((d) => ({ ...d, retenido: false })), ...c.retenidos.map((d) => ({ ...d, retenido: true }))],
         },
+        /** Lo que ya se llevó desde la caja: se le descuenta */
+        adelantos: { monto: a.monto, montoTexto: a.montoTexto, cantidad: a.detalle.length, detalle: a.detalle },
         total,
         totalTexto: fmt(total, e.pagoMoneda),
         pagos: pagado.map((p) => ({ id: p.id, desde: p.desde, hasta: p.hasta, totalTexto: fmt(Number(p.total), p.moneda), creadoEn: p.creadoEn })),
@@ -133,7 +139,7 @@ export async function registrarPago(
 ) {
   const fila = (await nomina(input.desde, input.hasta)).find((n) => n.id === input.entrenadorId);
   if (!fila) throw notFound('Entrenador no encontrado');
-  if (fila.pagoTipo === 'ninguno' && fila.personalizados.cantidad === 0 && fila.clasesCobradas.cantidad === 0) throw badRequest('Primero configura cómo se le paga a este entrenador (o espera a que tenga personalizados o clases cobradas)');
+  if (fila.pagoTipo === 'ninguno' && fila.personalizados.cantidad === 0 && fila.clasesCobradas.cantidad === 0 && fila.adelantos.cantidad === 0) throw badRequest('Primero configura cómo se le paga a este entrenador (o espera a que tenga personalizados o clases cobradas)');
   if (fila.pagos.length) throw conflict(`Ya tiene un pago registrado que cubre parte de ese periodo (${fila.pagos.map((p) => `${p.desde} → ${p.hasta}`).join(', ')})`);
   const m: Moneda = fila.moneda;
   const bonos = redondear(input.bonos, m);
@@ -144,14 +150,26 @@ export async function registrarPago(
     const tasas = await getTasas();
     const pz = (await porLiquidar(trx, [input.entrenadorId], input.hasta, () => m, tasas, true)).get(input.entrenadorId)!;
     const cl = (await clasesPorLiquidar(trx, [input.entrenadorId], input.hasta, () => m, tasas, true)).get(input.entrenadorId)!;
-    const total = redondear(fila.montoBase + pz.monto + cl.monto + bonos - descuentos, m);
-    if (total < 0) throw badRequest('Los descuentos no pueden superar lo que le corresponde');
+    const ad = (await adelantosPendientes(trx, [input.entrenadorId], () => m, tasas, true)).get(input.entrenadorId)!;
+    const total = redondear(fila.montoBase + pz.monto + cl.monto + bonos - descuentos - ad.monto, m);
+    if (total < 0) {
+      throw badRequest(
+        ad.monto > 0
+          ? `Ya se llevó ${ad.montoTexto} desde la caja y eso supera lo que le corresponde: espera a que acumule más para liquidarle`
+          : 'Los descuentos no pueden superar lo que le corresponde',
+      );
+    }
+    // Lo que ya se llevó desde la caja se descuenta primero de su dinero (clases y personalizados), luego del sueldo
+    const deSuDinero = Math.min(ad.monto, cl.monto + pz.monto);
+    const adClases = Math.min(deSuDinero, cl.monto);
+    const clNeto = cl.monto - adClases;
+    const pzNeto = pz.monto - (deSuDinero - adClases);
     // Sueldo (gasto del gimnasio) y entrega de sus personalizados (dinero del entrenador) van por separado
-    const sueldo = redondear(fila.montoBase + bonos - descuentos, m);
+    const sueldo = redondear(fila.montoBase + bonos - descuentos - (ad.monto - deSuDinero), m);
     // Si los descuentos superan el sueldo, se descuentan primero de las clases y luego de los personalizados
     const faltante = Math.min(0, sueldo);
-    const entregaCl = redondear(Math.max(0, cl.monto + faltante), m);
-    const entregaPz = redondear(pz.monto + Math.min(0, cl.monto + faltante), m);
+    const entregaCl = redondear(Math.max(0, clNeto + faltante), m);
+    const entregaPz = redondear(pzNeto + Math.min(0, clNeto + faltante), m);
     const mov =
       sueldo > 0
         ? await egresoAdministracion(trx, { usuarioId, categoria: CATEGORIA_NOMINA, concepto: `Pago a ${fila.nombre} (${input.desde} → ${input.hasta})`, metodo: input.metodo, moneda: m, monto: sueldo })
@@ -185,6 +203,7 @@ export async function registrarPago(
         movimientoPzId: movPz?.id ?? null,
         movimientoClasesId: movCl?.id ?? null,
         clasesMonto: cl.monto,
+        adelantos: ad.monto,
         nota: input.nota?.trim() || null,
         registradoPor: usuarioId,
       })
@@ -195,6 +214,13 @@ export async function registrarPago(
         .updateTable('claseInscritos')
         .set({ entrenadorPagoId: p.id })
         .where('id', 'in', cl.listos.map((d) => d.id))
+        .execute();
+    }
+    if (ad.detalle.length) {
+      await trx
+        .updateTable('entrenadorAdelantos')
+        .set({ entrenadorPagoId: p.id })
+        .where('id', 'in', ad.detalle.map((d) => d.id))
         .execute();
     }
     if (pz.listos.length) {
@@ -221,6 +247,7 @@ export async function anularPago(id: number, usuarioId: string, motivo: string) 
     // Sus personalizados vuelven a quedar pendientes de pago
     await trx.updateTable('personalizados').set({ entrenadorPagoId: null }).where('entrenadorPagoId', '=', id).execute();
     await trx.updateTable('claseInscritos').set({ entrenadorPagoId: null }).where('entrenadorPagoId', '=', id).execute();
+    await trx.updateTable('entrenadorAdelantos').set({ entrenadorPagoId: null }).where('entrenadorPagoId', '=', id).execute();
     const movs = [p.movimientoId, p.movimientoPzId, p.movimientoClasesId].filter((x): x is number => !!x);
     if (movs.length) await trx.updateTable('cajaMovimientos').set({ anulado: true, anuladoPor: usuarioId, motivoAnulacion: `Pago a entrenador anulado: ${motivo}` }).where('id', 'in', movs).execute();
     await trx.insertInto('auditoria').values({ usuarioId, accion: 'entrenador.pago_anulado', detalle: JSON.stringify({ pagoId: id, motivo }) }).execute();

@@ -12,6 +12,7 @@ import { tasaVigente } from '../tasas/tasas.service.js';
 import { tarifasDe } from '../personalizados/personalizados.service.js';
 import { baseClases, diaLocal } from '../clases/clases.routes.js';
 import { hoy, sumarDias } from '../../lib/util.js';
+import { pagarDesdeCaja, saldosEntrenadores, CATEGORIA_PAGO_ENTRENADOR } from '../entrenadores/adelantos.service.js';
 import { abrirTurno, anularMovimiento, anularVenta, cerrarTurno, registrarMovimiento, registrarVenta, resumenTurnos, vistaCiegaTurno } from './caja.service.js';
 import { listarDevoluciones, registrarDevolucion, ticketParaDevolucion } from './devoluciones.service.js';
 import { cajaEnVivo } from './caja-vivo.js';
@@ -212,8 +213,29 @@ posRouter.post(
   ah(async (req, res) => {
     const b = parse(movimientoSchema, req.body);
     const u = usuarioActual(req);
+    if (b.categoria === CATEGORIA_PAGO_ENTRENADOR) throw badRequest('Para pagarle a un entrenador usa la pestaña "Pago a entrenador"');
     const comprobanteId = b.comprobante ? await guardarArchivo(b.comprobante, 'caja/comprobantes', u.id) : null;
     res.status(201).json(await registrarMovimiento(u, { ...b, comprobanteId, sinTurno: false }));
+  }),
+);
+
+/** Cuánto tiene acumulado cada entrenador para pedir en caja. */
+posRouter.get(
+  '/entrenadores/saldo',
+  ah(async (_req, res) => {
+    res.json(await saldosEntrenadores());
+  }),
+);
+
+/** La cajera le entrega dinero de su caja a un entrenador: sale de su cierre y se le descuenta al entrenador. */
+posRouter.post(
+  '/entrenadores/pago',
+  ah(async (req, res) => {
+    const b = parse(
+      z.object({ entrenadorId: z.string().uuid(), metodo: z.string().max(20), moneda, monto: z.number().positive().max(1e12), nota: z.string().trim().max(120).nullish() }),
+      req.body,
+    );
+    res.status(201).json(await pagarDesdeCaja(usuarioActual(req), b));
   }),
 );
 

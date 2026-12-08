@@ -597,10 +597,21 @@ export interface EntrenadorPagosTable {
   movimientoPzId: ColumnType<number | null, number | null | undefined, number | null>;
   clasesMonto: ColumnType<number, number | string | undefined, number | string>;
   movimientoClasesId: ColumnType<number | null, number | null | undefined, number | null>;
+  adelantos: ColumnType<number, number | string | undefined, number | string>;
   nota: string | null;
   registradoPor: string;
   creadoEn: Generated<Date>;
   anulado: Generated<boolean>;
+}
+
+export interface EntrenadorAdelantosTable {
+  id: Generated<number>;
+  entrenadorId: string;
+  movimientoId: number;
+  monto: Num;
+  moneda: Moneda;
+  entrenadorPagoId: number | null;
+  creadoEn: Generated<Date>;
 }
 
 type NumNull = ColumnType<number | null, number | string | null | undefined, number | string | null>;
@@ -726,6 +737,7 @@ export interface DB {
   conteos: ConteosTable;
   conteoItems: ConteoItemsTable;
   entrenadorPagos: EntrenadorPagosTable;
+  entrenadorAdelantos: EntrenadorAdelantosTable;
   personalizados: PersonalizadosTable;
   personalizadoPrecios: PersonalizadoPreciosTable;
   socioMediciones: SocioMedicionesTable;

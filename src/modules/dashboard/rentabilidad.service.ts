@@ -12,6 +12,7 @@ import { db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { convertir, MONEDA_REF, redondear, type Tasas } from '../../lib/monedas.js';
 import { CATEGORIA_ENTREGA_CLASES } from '../clases/clases-cobro.js';
+import { CATEGORIA_PAGO_ENTRENADOR } from '../entrenadores/adelantos.service.js';
 import { CATEGORIA_COMPRAS } from '../inventario/inventario.service.js';
 import { pzCobrado } from '../personalizados/contabilidad.js';
 import { CATEGORIA_ENTREGA_PZ } from '../personalizados/personalizados.service.js';
@@ -82,7 +83,7 @@ export async function rentabilidad(desde: string, hasta: string) {
   const costoProductos = listaProductos.reduce((s, p) => s + p.costo, 0);
   const vendidoProductos = listaProductos.reduce((s, p) => s + p.vendido, 0);
 
-  const esEntrega = (c: string) => c === CATEGORIA_ENTREGA_PZ || c === CATEGORIA_ENTREGA_CLASES;
+  const esEntrega = (c: string) => c === CATEGORIA_ENTREGA_PZ || c === CATEGORIA_ENTREGA_CLASES || c === CATEGORIA_PAGO_ENTRENADOR;
   const otrosIngresos = movs.filter((m) => m.tipo === 'ingreso').reduce((s, m) => s + Number(m.monto), 0);
   const compras = movs.filter((m) => m.tipo === 'egreso' && m.categoria === CATEGORIA_COMPRAS).reduce((s, m) => s + Number(m.monto), 0);
   const gastosLista = movs

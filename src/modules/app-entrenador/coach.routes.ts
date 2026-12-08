@@ -23,6 +23,7 @@ import { hoy, sumarDias } from '../../lib/util.js';
 import { entrenadorActual, tokenEntrenador } from '../../middleware/auth.js';
 import { baseClases, cargarClase, claseSchema, coberturas, diaLocal, inicioDe, inscribirEnClase, limpiarCar, pasarAClase } from '../clases/clases.routes.js';
 import { describirDuracion, vigenciaDesdeFilas } from '../membresias/membresias.service.js';
+import { adelantosPendientes } from '../entrenadores/adelantos.service.js';
 import { porLiquidar, semanaDelPeriodo, tableroPersonalizados, type FilaPersonalizado } from '../personalizados/personalizados.service.js';
 import { getTasas } from '../tasas/tasas.service.js';
 import { crearRutina, diasSchema, editarRutina, entrenos, generarEnlace, mediciones, medicionSchema, rutinas, rutinaSchema, socioExiste } from '../socios/progreso.service.js';
@@ -232,6 +233,7 @@ coachRouter.get(
       getTasas(),
     ]);
     const liq = (await porLiquidar(db, [yo.id], hoy(), () => e.pagoMoneda, tasas)).get(yo.id)!;
+    const llevado = (await adelantosPendientes(db, [yo.id], () => e.pagoMoneda, tasas)).get(yo.id)!;
     res.json({
       filas: filas.map((f) => ({ socioId: f.socioId, nombre: f.nombre, telefono: f.telefono, tieneFoto: f.tieneFoto, ...resumenPz(f)! })),
       tarifa: {
@@ -239,7 +241,7 @@ coachRouter.get(
         semanal: e.personalizadoSemanal !== null && Number(e.personalizadoSemanal) > 0 ? fmtM(Number(e.personalizadoSemanal), e.personalizadoMoneda) : null,
         comision: Number(e.personalizadoComision),
       },
-      porCobrar: { texto: liq.montoTexto, cantidad: liq.listos.length, retenidoTexto: liq.retenido > 0 ? liq.retenidoTexto : null, retenidos: liq.retenidos.length, detalle: [...liq.listos.map((d) => ({ ...d, retenido: false })), ...liq.retenidos.map((d) => ({ ...d, retenido: true }))] },
+      porCobrar: { llevadoTexto: llevado.monto > 0 ? llevado.montoTexto : null, llevados: llevado.detalle.map((d) => ({ id: d.id, fecha: d.fecha, montoTexto: d.montoTexto })), texto: liq.montoTexto, cantidad: liq.listos.length, retenidoTexto: liq.retenido > 0 ? liq.retenidoTexto : null, retenidos: liq.retenidos.length, detalle: [...liq.listos.map((d) => ({ ...d, retenido: false })), ...liq.retenidos.map((d) => ({ ...d, retenido: true }))] },
     });
   }),
 );

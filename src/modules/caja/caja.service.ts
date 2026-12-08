@@ -473,6 +473,14 @@ export async function anularMovimiento(id: number, usuarioId: string, motivo: st
   ]);
   if (compra) throw conflict(`Ese egreso es el pago de la compra #${compra.compraId}: anúlalo desde Inventario › Compras`);
   if (nomina) throw conflict('Ese egreso es un pago a entrenador: anúlalo desde Entrenadores › Pagos');
+  const adelanto = await db
+    .selectFrom('entrenadorAdelantos as a')
+    .innerJoin('entrenadorPagos as p', 'p.id', 'a.entrenadorPagoId')
+    .select('p.id')
+    .where('a.movimientoId', '=', id)
+    .where('p.anulado', '=', false)
+    .executeTakeFirst();
+  if (adelanto) throw conflict('Ese pago al entrenador ya se descontó en su liquidación: anula primero esa liquidación en Pagos');
   const r = await db
     .updateTable('cajaMovimientos')
     .set({ anulado: true, anuladoPor: usuarioId, motivoAnulacion: motivo })

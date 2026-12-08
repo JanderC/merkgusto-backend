@@ -18,6 +18,7 @@ import { CATEGORIA_COMPRAS } from '../inventario/inventario.service.js';
 import { pzCobrado, pzVendido } from '../personalizados/contabilidad.js';
 import { CATEGORIA_ENTREGA_PZ } from '../personalizados/personalizados.service.js';
 import { CATEGORIA_ENTREGA_CLASES } from '../clases/clases-cobro.js';
+import { CATEGORIA_PAGO_ENTRENADOR } from '../entrenadores/adelantos.service.js';
 import { getTasas } from '../tasas/tasas.service.js';
 
 export const finanzasRouter = Router();
@@ -84,7 +85,7 @@ finanzasRouter.get(
           sql<string>`to_char(g, 'YYYY-MM-DD')`.as('fecha'),
           sql<number>`coalesce((select sum(v.pagado_ref - ${pzCobrado}) from ventas v where v.estado = 'pagada' and v.creado_en::date = g::date), 0)`.as('cobrado'),
           sql<number>`coalesce((select sum(c.monto_ref) from caja_movimientos c where not c.anulado and c.tipo = 'ingreso' and c.creado_en::date = g::date), 0)`.as('otrosIngresos'),
-          sql<number>`coalesce((select sum(c.monto_ref) from caja_movimientos c where not c.anulado and c.tipo = 'egreso' and c.categoria not in (${CATEGORIA_ENTREGA_PZ}, ${CATEGORIA_ENTREGA_CLASES}) and c.creado_en::date = g::date), 0)`.as('egresos'),
+          sql<number>`coalesce((select sum(c.monto_ref) from caja_movimientos c where not c.anulado and c.tipo = 'egreso' and c.categoria not in (${CATEGORIA_ENTREGA_PZ}, ${CATEGORIA_ENTREGA_CLASES}, ${CATEGORIA_PAGO_ENTRENADOR}) and c.creado_en::date = g::date), 0)`.as('egresos'),
         ])
         .orderBy('fecha')
         .execute(),
@@ -130,7 +131,7 @@ finanzasRouter.get(
     );
     const otrosIngresos = r(categorias.filter((c) => c.tipo === 'ingreso').reduce((s, c) => s + Number(c.montoRef), 0));
     // La entrega de personalizados al entrenador no es gasto del gimnasio (es su dinero)
-    const esEntrega = (cat: string) => cat === CATEGORIA_ENTREGA_PZ || cat === CATEGORIA_ENTREGA_CLASES;
+    const esEntrega = (cat: string) => cat === CATEGORIA_ENTREGA_PZ || cat === CATEGORIA_ENTREGA_CLASES || cat === CATEGORIA_PAGO_ENTRENADOR;
     const egresos = r(categorias.filter((c) => c.tipo === 'egreso' && !esEntrega(c.categoria)).reduce((s, c) => s + Number(c.montoRef), 0));
     const entregadoPz = r(categorias.filter((c) => c.tipo === 'egreso' && esEntrega(c.categoria)).reduce((s, c) => s + Number(c.montoRef), 0));
     // Comprar mercancía no es gasto: es inventario. Entra a la utilidad como costo cuando se vende.
