@@ -11,6 +11,7 @@
  *    Si la clase no tiene profesor asignado, todo es del gimnasio.
  */
 import { sql } from 'kysely';
+import { getConfig } from '../configuracion/config.service.js';
 import type { Db } from '../../db/index.js';
 import { badRequest, conflict, notFound } from '../../lib/http.js';
 import type { Moneda } from '../../db/types.js';
@@ -84,6 +85,7 @@ export async function clasesPorLiquidar(dbx: Db, entrenadorIds: string[], hasta:
   const out = new Map<string, ReturnType<typeof vacio>>();
   for (const id of entrenadorIds) out.set(id, vacio());
   if (!entrenadorIds.length) return out;
+  const { pagosDesde } = await getConfig('entrenadores');
   let q = dbx
     .selectFrom('claseInscritos as i')
     .innerJoin('clases as c', 'c.id', 'i.claseId')
@@ -106,6 +108,8 @@ export async function clasesPorLiquidar(dbx: Db, entrenadorIds: string[], hasta:
     .where('i.montoEntrenador', '>', 0 as never)
     .where('v.estado', '=', 'pagada')
     .where(sql`v.creado_en::date`, '<=', hasta)
+    // Lo cobrado antes de la fecha de corte ya se les pagó por fuera
+    .$if(!!pagosDesde, (qb) => qb.where(sql`(v.creado_en at time zone 'America/Caracas')::date`, '>=', pagosDesde))
     .orderBy('v.creadoEn');
   if (bloquear) q = q.forUpdate(['i']) as typeof q;
   for (const f of await q.execute()) {

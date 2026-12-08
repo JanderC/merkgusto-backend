@@ -48,6 +48,15 @@ export const categoriasSchema = z.object({
   ingreso: z.array(z.string().min(2).max(40)).default(['Aporte del dueño', 'Cambio / sencillo', 'Alquiler de espacio', 'Otros']),
 });
 
+/** Pago a entrenadores: desde qué fecha se acumula lo que se les debe (lo anterior ya se arregló por fuera). */
+export const entrenadoresConfigSchema = z.object({
+  pagosDesde: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .default(null),
+});
+
 export type GymConfig = z.infer<typeof gymSchema>;
 export type WhatsappConfig = z.infer<typeof whatsappSchema>;
 
@@ -61,10 +70,11 @@ const DEFAULTS = {
   caja: cajaSchema.parse({}),
   tasasAuto: tasasAutoSchema.parse({}),
   categorias: categoriasSchema.parse({}),
+  entrenadores: entrenadoresConfigSchema.parse({}),
 };
 
 type Claves = typeof DEFAULTS;
-const schemas = { gym: gymSchema, whatsapp: whatsappSchema, caja: cajaSchema, tasasAuto: tasasAutoSchema, categorias: categoriasSchema } as const;
+const schemas = { gym: gymSchema, whatsapp: whatsappSchema, caja: cajaSchema, tasasAuto: tasasAutoSchema, categorias: categoriasSchema, entrenadores: entrenadoresConfigSchema } as const;
 
 const cache = new Map<string, unknown>();
 

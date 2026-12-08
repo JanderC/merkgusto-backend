@@ -15,6 +15,7 @@
  *           Queda guardado y se usa en sus próximas renovaciones con ese entrenador.
  */
 import { sql } from 'kysely';
+import { getConfig } from '../configuracion/config.service.js';
 import { db, type Db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { badRequest, conflict, notFound } from '../../lib/http.js';
@@ -476,6 +477,7 @@ export async function editarFechasPersonalizado(id: number, fechaInicio: string,
  */
 export async function porLiquidar(dbx: Db, entrenadorIds: string[], hasta: string, monedaPago: (id: string) => Moneda, t: Tasas, bloquear = false) {
   if (!entrenadorIds.length) return new Map<string, ReturnType<typeof vacio>>();
+  const { pagosDesde } = await getConfig('entrenadores');
   let q = dbx
     .selectFrom('personalizados as p')
     .innerJoin('socios as s', 's.id', 'p.socioId')
@@ -500,6 +502,8 @@ export async function porLiquidar(dbx: Db, entrenadorIds: string[], hasta: strin
     // Los registrados sin cobro no generan pago al entrenador
     .where('p.ventaId', 'is not', null)
     .where(sql`p.creado_en::date`, '<=', hasta)
+    // Lo cobrado antes de la fecha de corte ya se les pagó por fuera
+    .$if(!!pagosDesde, (qb) => qb.where(sql`(p.creado_en at time zone 'America/Caracas')::date`, '>=', pagosDesde))
     .orderBy('p.creadoEn');
   if (bloquear) q = q.forUpdate(['p']) as typeof q;
   const filas = await q.execute();
