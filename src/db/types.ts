@@ -341,6 +341,8 @@ export interface ClasesTable {
   moneda: ColumnType<Moneda, Moneda | undefined, Moneda>;
   /** % del precio que es del profesor (el resto, del gimnasio) */
   pctEntrenador: ColumnType<string, number | string | undefined, number | string>;
+  /** Pagada, abre la puerta desde caja (sin rostro) */
+  abrePuerta: Generated<boolean>;
 }
 
 export interface ClaseInscritosTable {

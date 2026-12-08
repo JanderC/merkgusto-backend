@@ -49,6 +49,8 @@ export const claseSchema = z.object({
   moneda: z.enum(['USD', 'VES', 'COP']).default('COP'),
   /** % del precio que es del profesor (el resto, del gimnasio) */
   pctEntrenador: z.number().min(0).max(100).default(50),
+  /** Pagada, abre la puerta desde caja (sin rostro) */
+  abrePuerta: z.boolean().default(true),
   /** Al crear: repetir la misma clase N semanas más */
   repetirSemanas: z.number().int().min(0).max(26).default(0),
 });
@@ -84,6 +86,7 @@ export const baseClases = () =>
       'c.precio',
       'c.moneda',
       'c.pctEntrenador',
+      'c.abrePuerta',
       diaLocal.as('dia'),
       sql<string>`to_char(c.inicio at time zone ${sql.lit(TZ)}, 'HH24:MI')`.as('hora'),
       sql<number>`(select count(*)::int from clase_inscritos i where i.clase_id = c.id)`.as('inscritos'),
@@ -249,6 +252,7 @@ clasesRouter.post(
       precio: b.precio && b.precio > 0 ? b.precio : null,
       moneda: b.moneda,
       pctEntrenador: b.pctEntrenador,
+      abrePuerta: b.abrePuerta,
       serieId,
       creadoPor: u.id,
     }));
@@ -281,6 +285,7 @@ clasesRouter.put(
         ...(b.precio !== undefined && { precio: b.precio && b.precio > 0 ? b.precio : null }),
         ...(b.moneda !== undefined && { moneda: b.moneda }),
         ...(b.pctEntrenador !== undefined && { pctEntrenador: b.pctEntrenador }),
+        ...(b.abrePuerta !== undefined && { abrePuerta: b.abrePuerta }),
       })
       .where('id', '=', id)
       .execute();

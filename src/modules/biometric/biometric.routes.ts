@@ -115,6 +115,7 @@ async function ticketsConPuerta(ventaId?: string) {
     .selectFrom('ventas as v')
     .innerJoin('ventaItems as i', 'i.ventaId', 'v.id')
     .leftJoin('planes as p', (j) => j.onRef('p.id', '=', 'i.referenciaId').on('i.tipo', '=', 'membresia'))
+    .leftJoin('clases as c', (j) => j.onRef('c.id', '=', 'i.referenciaId').on('i.tipo', '=', 'clase'))
     .leftJoin('socios as s', 's.id', 'v.socioId')
     .select([
       'v.id',
@@ -122,8 +123,9 @@ async function ticketsConPuerta(ventaId?: string) {
       'v.creadoEn',
       sql<string | null>`nullif(trim(coalesce(s.nombre, '') || ' ' || coalesce(s.apellido, '')), '')`.as('cliente'),
       sql<string>`string_agg(i.descripcion, ', ')`.as('detalle'),
-      // Personas que pagaron entrar: clases (cantidad) y planes sin lector (una por persona del plan)
-      sql<number>`sum(case when i.tipo = 'clase' then i.cantidad when i.tipo = 'membresia' and p.acceso_lector = false then greatest(coalesce(jsonb_array_length(i.datos::jsonb -> 'socios'), 1), 1) else 0 end)::int`.as('personas'),
+      // Personas que pagaron entrar: clases que abren puerta (cantidad), planes "con botón" (sin lector,
+      // una por persona del plan) y personalizados (no necesitan rostro)
+      sql<number>`sum(case when i.tipo = 'clase' and c.abre_puerta then i.cantidad when i.tipo = 'membresia' and p.acceso_lector = false then greatest(coalesce(jsonb_array_length(i.datos::jsonb -> 'socios'), 1), 1) when i.tipo = 'personalizado' then 1 else 0 end)::int`.as('personas'),
       sql<number>`(select count(*)::int from auditoria a where a.accion = 'puerta.abierta' and a.detalle->>'ventaId' = v.id::text)`.as('usadas'),
     ])
     .where('v.estado', '=', 'pagada')
@@ -159,7 +161,7 @@ lectorRouter.post(
     let ventaId: string | null = null;
     if ('ventaId' in b) {
       const [t] = await ticketsConPuerta(b.ventaId);
-      if (!t) throw badRequest(`Ese ticket no da entrada: debe ser un día, una rutina o una clase cobrados hace menos de ${MINUTOS_TICKET} minutos`);
+      if (!t) throw badRequest(`Ese ticket no da entrada: debe ser un día / rutina, una clase o un personalizado cobrados hace menos de ${MINUTOS_TICKET} minutos`);
       if (t.quedan <= 0) throw badRequest(`Con el ticket #${t.numero} ya se abrió la puerta ${t.usadas} vez(es) (pagaron ${t.personas})`);
       ventaId = t.id;
       motivo = `Ticket #${t.numero}: ${t.detalle}${t.cliente ? ` · ${t.cliente}` : ''}`;

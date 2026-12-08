@@ -6,6 +6,7 @@ import { ah, parse } from '../../lib/http.js';
 import { hoy, round2, sumarDias } from '../../lib/util.js';
 import { resumenTurnos } from '../caja/caja.service.js';
 import { resumenDia } from './resumen.service.js';
+import { rentabilidad } from './rentabilidad.service.js';
 import type { Moneda } from '../../db/types.js';
 import { convertir, fmt, MONEDA_REF } from '../../lib/monedas.js';
 import { describirDuracion } from '../membresias/membresias.service.js';
@@ -208,6 +209,7 @@ dashboardRouter.get(
         .execute(),
     ]);
     const tPz = await getTasas();
+    const rent = await rentabilidad(q.desde, q.hasta);
     const pzRef = (n: number, m: Moneda) => round2(convertir(n, m, MONEDA_REF, tPz));
     const cerrados = turnos.filter((t) => t.estado !== 'abierto');
     res.json({
@@ -215,6 +217,8 @@ dashboardRouter.get(
       metodos: metodos.map((m) => ({ nombre: m.nombre, moneda: m.moneda, montoMoneda: Number(m.montoMoneda), monto: round2(Number(m.monto)), n: Number(m.n) })),
       top: top.map((t) => ({ ...t, cantidad: Number(t.cantidad), monto: round2(Number(t.monto)) })),
       cajeros: cajeros.map((c) => ({ nombre: c.nombre, monto: round2(Number(c.monto)), n: Number(c.n) })),
+      /** ¿Es rentable? Lo que entró al negocio, costos, gastos, utilidad y utilidad por producto */
+      rentabilidad: rent,
       totales: {
         ventas: Number(totales.ventas),
         anuladas: Number(totales.anuladas),

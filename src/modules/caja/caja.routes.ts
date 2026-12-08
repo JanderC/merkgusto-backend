@@ -132,6 +132,7 @@ posRouter.get(
         inscritos: c.inscritos,
         lleno: !!c.cupo && c.inscritos >= c.cupo,
         esHoy: c.dia === h,
+        abrePuerta: c.abrePuerta,
         ...(estado.get(c.id) ?? {}),
       })),
     );

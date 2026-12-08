@@ -53,6 +53,19 @@ check(vCl.s === 201, 'se cobran 2 personas de una clase');
 check((await call('POST', '/lector/abrir-puerta', { ventaId: vCl.j.id }, C)).s === 200 && (await call('POST', '/lector/abrir-puerta', { ventaId: vCl.j.id }, C)).s === 200, 'abre 2 veces (una por persona)');
 check((await call('POST', '/lector/abrir-puerta', { ventaId: vCl.j.id }, C)).s === 400, 'la tercera no');
 
+console.log('\n── Clase "con rostro" no abre por ticket; personalizado sí');
+const clR = (await call('POST', '/clases', { nombre: `Rostro ${sfx}`, fecha: hoy, hora: '23:45', precio: 10000, moneda: 'COP', abrePuerta: false }, C)).j;
+check(clR.abrePuerta === false, 'una clase se puede marcar "entra con rostro"', clR.abrePuerta);
+const vR = await call('POST', '/pos/ventas', { socioId: null, items: [{ tipo: 'clase', claseId: clR.id }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 10000 }] }, C);
+check((await call('POST', '/lector/abrir-puerta', { ventaId: vR.j.id }, C)).s === 400, 'esa clase no abre por ticket');
+const ent = cat.entrenadores?.[0];
+if (ent) {
+  const sp = (await call('POST', '/socios', { nombre: 'Pz', apellido: `Pu ${sfx}`, telefono: '04141112233', cedula: `V${String(Date.now()).slice(-7)}9` }, C)).j;
+  const t = ent.tarifas?.find((x) => x.periodo === 'meses') ?? { precio: ent.mensual };
+  const vP = await call('POST', '/pos/ventas', { socioId: sp.id, items: [{ tipo: 'personalizado', entrenadorId: ent.id, periodo: 'meses', cantidad: 1 }], pagos: [{ metodo: 'efectivo', moneda: ent.moneda, monto: t.precio }] }, C);
+  check(vP.s === 201 && (await call('POST', '/lector/abrir-puerta', { ventaId: vP.j.id }, C)).s === 200, 'el personalizado pagado abre la puerta (no necesita rostro)', vP.j);
+}
+
 console.log('\n── Una mensualidad no abre por ticket (entra con su rostro)');
 const soc = (await call('POST', '/socios', { nombre: 'Lu', apellido: `Pu ${sfx}`, telefono: '04141112233', cedula: `V${String(Date.now()).slice(-8)}` }, C)).j;
 const vM = await call('POST', '/pos/ventas', { socioId: soc.id, items: [{ tipo: 'membresia', id: mensual.id }], pagos: [{ metodo: 'efectivo', moneda: mensual.moneda, monto: Number(mensual.precio) }] }, C);

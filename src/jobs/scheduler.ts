@@ -6,6 +6,7 @@ import { reanudarCongeladasVencidas } from '../modules/membresias/membresias.ser
 import { hacerRespaldo } from '../modules/respaldos/respaldos.service.js';
 import { tickTasasAutomaticas } from '../modules/tasas/tasas.service.js';
 import { tickReportes } from '../modules/whatsapp/reportes.service.js';
+import { whatsapp } from '../modules/whatsapp/whatsapp.service.js';
 
 export async function iniciarTareas() {
   const tz = { timezone: env.TZ };
@@ -39,6 +40,11 @@ export async function iniciarTareas() {
 
   // ── WhatsApp: avisos de cierre, reporte diario y recordatorios ──
   cron.schedule('* * * * *', () => void tickReportes().catch((e) => console.error('✗ Reportes WhatsApp:', e.message)), tz);
+  // WhatsApp: si se cayó, se reconecta solo (cada 15 min y todos los días a las 6 AM, antes del trabajo)
+  if (env.WHATSAPP_ENABLED) {
+    cron.schedule('*/15 * * * *', () => void whatsapp.vigilar().catch((e) => console.error('✗ Vigilante WhatsApp:', e.message)), tz);
+    cron.schedule('0 6 * * *', () => void whatsapp.vigilar().catch((e) => console.error('✗ Vigilante WhatsApp:', e.message)), tz);
+  }
 
   // ── Respaldo automático de la base de datos: 03:00 todos los días (se guardan los últimos 14) ──
   cron.schedule('0 3 * * *', () => void hacerRespaldo('auto').then((r) => console.log(`💾 Respaldo automático: ${r.nombre} (${Math.round(r.bytes / 1024)} KB)`)).catch((e) => console.error('✗ Respaldo automático:', e.message)), tz);

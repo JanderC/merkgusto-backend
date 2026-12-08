@@ -43,6 +43,18 @@ class WhatsAppService {
     return this.estado === 'conectado';
   }
 
+  /**
+   * Vigilante (cada 15 min y a diario): si se cayó y tiene sesión guardada, vuelve a conectar.
+   * No reconecta si se apagó a mano desde el panel.
+   */
+  async vigilar() {
+    if (this.cerrandoManual || this.estado !== 'apagado' || !this.tieneSesion()) return false;
+    console.log('🔁 [WhatsApp] Vigilante: estaba desconectado, reconectando…');
+    this.reconexiones = 0;
+    await this.iniciar();
+    return true;
+  }
+
   tieneSesion() {
     return fs.existsSync(path.join(SESSION_DIR, 'creds.json'));
   }

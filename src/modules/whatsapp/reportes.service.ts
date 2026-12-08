@@ -16,6 +16,7 @@ import { getConfig, getTasas } from '../configuracion/config.service.js';
 import { fmt, INFO, MONEDA_REF } from '../../lib/monedas.js';
 import { resumenDia } from '../dashboard/resumen.service.js';
 import { whatsapp } from './whatsapp.service.js';
+import { rentabilidad } from '../dashboard/rentabilidad.service.js';
 import { tickRecordatoriosClases } from '../clases/clases.service.js';
 
 const signo = (n: number, f: (x: number) => string) => (n === 0 ? '✅ Cuadrado' : n > 0 ? `🟢 Sobrante ${f(n)}` : `🔴 Faltante ${f(Math.abs(n))}`);
@@ -48,7 +49,7 @@ export async function textoCierre(turnoId: string) {
 }
 
 export async function textoReporteDiario(fecha: string) {
-  const [r, gym, tasas] = await Promise.all([resumenDia(fecha), getConfig('gym'), getTasas()]);
+  const [r, gym, tasas, rent] = await Promise.all([resumenDia(fecha), getConfig('gym'), getTasas(), rentabilidad(fecha, fecha)]);
   const f = (n: number) => fmt(n, MONEDA_REF);
   const a = r.asistencia;
   const partes = [
@@ -59,10 +60,18 @@ export async function textoReporteDiario(fecha: string) {
     `   ${a.entradas} entrada(s) registradas${a.denegados ? ` · ${a.denegados} rechazo(s) en el lector` : ''}`,
     r.sociosNuevos ? `   🆕 ${r.sociosNuevos} cliente(s) nuevo(s)` : null,
     '',
-    `💵 *Total vendido del gimnasio: ${f(r.ventas.total)}*`,
-    `   Planes: ${r.ventas.membresias.cantidad} · ${f(r.ventas.membresias.monto)}`,
-    `   Productos: ${r.ventas.productos.cantidad} und · ${f(r.ventas.productos.monto)}`,
-    ...(r.ventas.clases.cantidad ? [`   Clases: ${r.ventas.clases.cantidad} · ${f(r.ventas.clases.monto)}`] : []),
+    `💰 *LO QUE LE QUEDÓ AL NEGOCIO: ${f(rent.utilidad)}* (${rent.margen}%)`,
+    `   Entró al gimnasio: ${f(rent.entro)} en ${rent.ventas} venta(s)`,
+    rent.costoProductos ? `   − Costo de productos vendidos: ${f(rent.costoProductos)}` : null,
+    rent.gastos ? `   − Gastos: ${f(rent.gastos)}${rent.gastosLista.length ? ` (${rent.gastosLista.slice(0, 3).map((g) => `${g.categoria} ${f(g.monto)}`).join(', ')})` : ''}` : null,
+    '',
+    `💵 *Vendido del gimnasio: ${f(r.ventas.total)}*`,
+    ...(rent.planes.length ? rent.planes.map((p) => `   • ${p.nombre}: ${p.cantidad} · ${f(p.monto)}`) : [`   Planes: ${r.ventas.membresias.cantidad} · ${f(r.ventas.membresias.monto)}`]),
+    rent.productos.length
+      ? `   🛒 Productos: ${r.ventas.productos.cantidad} und · ${f(rent.productosResumen.vendido)} · ganancia ${f(rent.productosResumen.ganancia)} (${rent.productosResumen.pct}%)`
+      : null,
+    ...rent.productos.slice(0, 5).map((p) => `      – ${p.nombre} ×${p.cantidad}: ${f(p.vendido)}${p.sinCosto ? ' (sin costo cargado)' : ` · gana ${f(p.ganancia)} (${p.pct}%)`}`),
+    ...(rent.clases.personas ? [`   🤸 Clases: ${rent.clases.personas} persona(s) · ${f(rent.clases.total)} → gimnasio ${f(rent.clases.gimnasio)} · profesores ${f(rent.clases.profesores)}`] : []),
     r.ventas.abonos.cantidad ? `   Abonos a deudas: ${f(r.ventas.abonos.monto)}` : null,
     r.ventas.fiado > 0 ? `   📒 Quedó fiado: ${f(r.ventas.fiado)}` : null,
     ...(r.ventas.personalizados.cantidad ? ['', `🤝 *De los entrenadores (personalizados y su parte de las clases), no del gym*`, `   ${r.ventas.personalizados.cantidad} · cobrado ${f(r.ventas.personalizados.cobrado)}`] : []),
