@@ -231,6 +231,8 @@ export interface FilaPersonalizado {
   semana: { semana: number; de: number } | null;
   deudaTexto: string | null;
   pagos: number;
+  /** Todos sus pagos con ese entrenador (el más reciente primero) */
+  historial?: Array<{ id: number; fecha: Date; precioTexto: string; duracion: string; periodo: string; ticket: number | null; sinCobro: boolean }>;
 }
 
 /**
@@ -363,6 +365,17 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       semana: semanaDelPeriodo(desde, hasta, h),
       deudaTexto,
       pagos: rows.length,
+      historial: [...rows]
+        .sort((a, b) => +new Date(b.creadoEn) - +new Date(a.creadoEn))
+        .map((r) => ({
+          id: r.id,
+          fecha: r.creadoEn,
+          precioTexto: r.ventaId ? fmt(Number(r.precio), r.moneda) : 'Sin cobro',
+          duracion: describirDuracion({ tipoDuracion: r.tipoDuracion, cantidad: r.cantidad }),
+          periodo: `${diaMes(r.fechaInicio)} → ${diaMes(r.fechaFin)}`,
+          ticket: r.ticket,
+          sinCobro: !r.ventaId,
+        })),
     });
   }
 
