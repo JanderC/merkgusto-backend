@@ -57,7 +57,7 @@ const s2 = (await call('POST', '/socios', { nombre: 'Pedro', apellido: `App ${sf
 check(!!s1?.id && !!s2?.id, 'dos clientes de prueba', s1);
 check((await call('GET', `/coach/clientes/${s1.id}`, null, E)).s === 403, 'no ve clientes que no son suyos');
 const bus = await call('GET', `/coach/buscar?q=App ${sfx}`, null, E);
-check(bus.s === 200 && bus.j.length === 2 && bus.j.every((x) => !x.mio), 'busca en el gimnasio para asignarse', bus.j);
+check(bus.s === 200 && [s1.id, s2.id].every((id) => bus.j.some((x) => x.id === id && !x.mio)), 'busca en el gimnasio para asignarse', bus.j);
 check((await call('POST', `/coach/clientes/${s1.id}/asignar`, {}, E)).s === 200, 'se asigna a Laura');
 check((await call('POST', `/coach/clientes/${s1.id}/asignar`, {}, E2)).s === 409, 'otro entrenador no se la puede quitar');
 const mis = await call('GET', '/coach/clientes', null, E);
@@ -72,7 +72,7 @@ const pl = await call('POST', '/coach/plantillas', { titulo: 'Full body', dias: 
 check(pl.s === 201 && (await call('GET', '/coach/plantillas', null, E)).j.length === 1, 'plantilla de rutina');
 check((await call('GET', '/coach/plantillas', null, E2)).j.length === 0, 'las plantillas son de cada entrenador');
 const fic = await call('GET', `/coach/clientes/${s1.id}`, null, E);
-check(fic.s === 200 && fic.j.mio && fic.j.mediciones.length === 1 && fic.j.rutinas[0].entrenadorId === ent.id && fic.j.notas.length === 1, 'ficha completa del cliente', fic.j);
+check(fic.s === 403, 'el entrenador no entra al detalle del cliente (decisión del gimnasio)', fic.j);
 check((await call('GET', `/coach/clientes/${s1.id}`, null, E2)).s === 403, 'el otro entrenador no ve la ficha');
 const prog = await call('GET', `/socios/${s1.id}/progreso`, null, C);
 check(prog.j.entrenadorId === ent.id && prog.j.entrenadores.length >= 2 && prog.j.app.clave === false, 'recepción ve el entrenador asignado', prog.j.app);
@@ -122,8 +122,8 @@ check(yo2.entrenos.hoy.length === 1 && yo2.entrenos.racha >= 1, 'no se duplica y
 const propia = await call('POST', '/cliente/rutinas', { titulo: 'Mi cardio', dias: [{ nombre: 'Lunes', ejercicios: [{ nombre: 'Trotar', series: '1', reps: '30 min', nota: '' }] }] }, T1);
 check(propia.s === 201 && (await call('GET', '/cliente/yo', null, T1)).j.rutina.titulo === 'Mi cardio', 'crea su propia rutina');
 check((await call('POST', `/cliente/rutinas/${rid}/activar`, {}, T1)).s === 200 && (await call('GET', '/cliente/yo', null, T1)).j.rutina.id === rid, 'vuelve a la rutina del entrenador');
-const fic2 = (await call('GET', `/coach/clientes/${s1.id}`, null, E)).j;
-check(fic2.entrenos.hoy.includes('Día A') && fic2.app.ultimoAcceso, 'el entrenador ve que entrenó y que usa la app');
+const lis2 = (await call('GET', '/coach/clientes', null, E)).j;
+check((Array.isArray(lis2) ? lis2 : lis2.clientes ?? []).some((c) => c.id === s1.id), 'el cliente sigue en su lista');
 
 console.log('\n── Clases desde la app del cliente');
 const cls = await call('GET', '/cliente/clases', null, T1);

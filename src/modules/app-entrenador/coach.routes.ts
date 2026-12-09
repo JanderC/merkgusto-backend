@@ -56,7 +56,7 @@ async function resumenClientes(ids: string[]) {
     db
       .selectFrom('membresias as m')
       .innerJoin('planes as p', 'p.id', 'm.planId')
-      .select(['m.id', 'm.socioId', 'm.fechaInicio', 'm.fechaFin', 'm.estado', 'm.congeladaDesde', 'm.creadoEn', 'p.nombre'])
+      .select(['m.id', 'm.socioId', 'm.fechaInicio', 'm.fechaFin', 'm.estado', 'm.congeladaDesde', 'm.creadoEn', 'm.precio', 'm.moneda', 'p.nombre'])
       .where('m.socioId', 'in', ids)
       .where('m.estado', 'in', ['activa', 'congelada'])
       .orderBy('m.fechaFin', 'desc')
@@ -87,6 +87,7 @@ async function resumenClientes(ids: string[]) {
       diasRestantes: v.diasRestantes,
       vigenteDesde: v.desde,
       pagoEl: ultimaPagada?.creadoEn ?? null,
+      pagoTexto: ultimaPagada && Number(ultimaPagada.precio) > 0 ? fmtM(Number(ultimaPagada.precio), ultimaPagada.moneda) : null,
       semana: semanaDelPeriodo(v.desde, v.hasta, h),
       hasta: v.hasta ?? v.ultimaFin,
       congelada: !!v.congelada,
@@ -106,6 +107,7 @@ function filaVacia() {
     diasRestantes: 0,
     vigenteDesde: null as string | null,
     pagoEl: null as Date | null,
+    pagoTexto: null as string | null,
     semana: null as { semana: number; de: number } | null,
     hasta: null as string | null,
     congelada: false,
@@ -300,6 +302,8 @@ coachRouter.get(
   '/clientes/:id',
   ah(async (req, res) => {
     const yo = entrenadorActual(req);
+    // Decisión del gimnasio: el entrenador ve su lista (quién pagó, cuánto y cuándo), no la ficha del cliente
+    throw forbidden('El detalle del cliente no está disponible en la app del entrenador');
     const s = await puedeVer(yo.id, req.params.id!);
     const [ficha, resumen, med, rut, notas, clases, entradas, ent] = await Promise.all([
       db.selectFrom('socios').select(['cedula', 'fechaNacimiento', 'genero', 'notas', sql<boolean>`foto is not null`.as('tieneFoto'), 'creadoEn']).where('id', '=', s.id).executeTakeFirstOrThrow(),
