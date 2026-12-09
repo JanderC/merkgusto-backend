@@ -122,7 +122,7 @@ type Alerta = { tipo: 'vence' | 'vencido' | 'ausente' | 'sin_rutina' | 'medir' |
 /** Lo que el entrenador ve del personalizado de su cliente. */
 function resumenPz(f: FilaPersonalizado | undefined) {
   if (!f) return null;
-  return { estado: f.estado, texto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, semana: f.semana, deudaTexto: f.deudaTexto, ultimoPago: f.ultimoPago ? { fecha: f.ultimoPago.fecha, duracion: f.ultimoPago.duracion, precioTexto: f.ultimoPago.precioTexto } : null };
+  return { estado: f.estado, texto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, semana: f.semana, deudaTexto: f.deudaTexto, ultimoPago: f.ultimoPago ? { fecha: f.ultimoPago.fecha, duracion: f.ultimoPago.duracion, precioTexto: f.ultimoPago.precioTexto, tipoDuracion: f.ultimoPago.tipoDuracion, inicio: f.ultimoPago.inicio, fin: f.ultimoPago.fin } : null };
 }
 function alertasDe(r: ReturnType<typeof filaVacia>): Alerta[] {
   const a: Alerta[] = [];

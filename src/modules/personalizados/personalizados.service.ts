@@ -39,6 +39,13 @@ export interface ItemPersonalizado {
 export const CATEGORIA_ENTREGA_PZ = 'Entrega de personalizados';
 
 /** "Semana N de M" dentro del bloque pagado (desde → hasta) que cubre hoy. */
+/** Semana de calendario (lunes a viernes) de un día; sábado y domingo pasan a la semana siguiente. */
+export function semanaCalendario(dia: string) {
+  const dow = new Date(`${dia}T12:00:00Z`).getUTCDay(); // 0 domingo … 6 sábado
+  const lunes = dow === 0 ? sumarDias(dia, 1) : dow === 6 ? sumarDias(dia, 2) : sumarDias(dia, 1 - dow);
+  return { lunes, viernes: sumarDias(lunes, 4) };
+}
+
 export function semanaDelPeriodo(desde: string | null, hasta: string | null, h = hoy()): { semana: number; de: number } | null {
   if (!desde || !hasta || desde > h || hasta < h) return null;
   const de = Math.max(1, Math.round((diasEntre(desde, hasta) + 1) / 7));
@@ -149,7 +156,16 @@ export async function prepararPersonalizado(trx: Db, socioId: string, it: ItemPe
       ancla = ult.fin;
     }
   }
-  const fin = calcularFin(inicio, { tipoDuracion: it.periodo, cantidad: it.cantidad }, ancla);
+  let fin: string;
+  if (it.periodo === 'semanas') {
+    // El entrenador trabaja por semana de calendario (lunes a viernes), no de martes a martes:
+    // pagar la semana el miércoles cubre del lunes al viernes de esa semana.
+    const sem = semanaCalendario(inicio);
+    inicio = sem.lunes;
+    fin = sumarDias(sem.viernes, 7 * (it.cantidad - 1));
+  } else {
+    fin = calcularFin(inicio, { tipoDuracion: it.periodo, cantidad: it.cantidad }, ancla);
+  }
   const duracion = describirDuracion({ tipoDuracion: it.periodo, cantidad: it.cantidad });
   return {
     ...t,
@@ -224,7 +240,7 @@ export interface FilaPersonalizado {
   hasta: string | null;
   diasRestantes: number;
   /** Último cobro (sinCobro: lo registró la administración sin pasar por caja) */
-  ultimoPago: { fecha: Date; ticket: number | null; precioTexto: string; duracion: string; precio: number; moneda: Moneda; sinCobro: boolean } | null;
+  ultimoPago: { fecha: Date; ticket: number | null; precioTexto: string; duracion: string; precio: number; moneda: Moneda; sinCobro: boolean; tipoDuracion?: string; inicio?: string; fin?: string } | null;
   /** Último periodo registrado (el que se puede editar) */
   ultimo: { id: number; fechaInicio: string; fechaFin: string } | null;
   /** En qué semana va de lo que tiene pagado (ej. semana 2 de 4) */
@@ -306,7 +322,8 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       desde = futuras[0]!.fechaInicio;
       hasta = futuras[0]!.fechaFin;
       for (const r of futuras.slice(1)) {
-        if (r.fechaInicio <= sumarDias(hasta, 1)) {
+        // Seguido (las semanas de viernes a lunes también cuentan como seguidas)
+        if (r.fechaInicio <= sumarDias(hasta, 3)) {
           if (r.fechaFin > hasta) hasta = r.fechaFin;
         } else break;
       }
@@ -360,6 +377,9 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
         precioTexto: ultimo.ventaId ? fmt(Number(ultimo.precio), ultimo.moneda) : 'Sin cobro',
         duracion: ultimo.ventaId ? describirDuracion({ tipoDuracion: ultimo.tipoDuracion, cantidad: ultimo.cantidad }) : `${diaMes(ultimo.fechaInicio)} → ${diaMes(ultimo.fechaFin)}`,
         sinCobro: !ultimo.ventaId,
+        tipoDuracion: ultimo.tipoDuracion,
+        inicio: ultimo.fechaInicio,
+        fin: ultimo.fechaFin,
       },
       ultimo: { id: ultimo.id, fechaInicio: ultimo.fechaInicio, fechaFin: ultimo.fechaFin },
       semana: semanaDelPeriodo(desde, hasta, h),

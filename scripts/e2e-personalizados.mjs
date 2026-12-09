@@ -82,8 +82,9 @@ const ini2 = sumarDias(fin1, 1);
 const fin2 = sumarMeses(fin1, 1);
 check(v2.s === 201 && v2.j.personalizados[0].fechaInicio === ini2 && v2.j.personalizados[0].fechaFin === fin2, `renueva: sigue desde su vencimiento (${ini2} → ${fin2}), no pierde días`, v2.j.personalizados);
 // Beto: 2 semanas ($24), paga solo $10 → queda debiendo
+const lunesSem = (dd) => { const w = new Date(`${dd}T12:00:00Z`).getUTCDay(); return w === 0 ? sumarDias(dd, 1) : w === 6 ? sumarDias(dd, 2) : sumarDias(dd, 1 - w); };
 const v3 = await call('POST', '/pos/ventas', { socioId: beto.id, items: [pz(beto.id, { periodo: 'semanas', cantidad: 2 })], pagos: [{ metodo: 'efectivo', moneda: 'USD', monto: 10 }], pagoParcial: true }, C);
-check(v3.s === 201 && v3.j.deuda && v3.j.personalizados[0].fechaFin === sumarDias(hoy, 14), 'Beto: 2 semanas, paga una parte y queda debiendo', v3.j);
+check(v3.s === 201 && v3.j.deuda && v3.j.personalizados[0].fechaFin === sumarDias(lunesSem(hoy), 11) && v3.j.personalizados[0].fechaInicio === lunesSem(hoy), 'Beto: 2 semanas (de lunes a viernes, semana de calendario), paga una parte y queda debiendo', v3.j);
 // Carla: asignada al entrenador pero nunca ha pagado personalizado
 const carla = await nuevoSocio('Carla', 3);
 check((await call('PUT', `/socios/${carla.id}/entrenador`, { entrenadorId: ent.id }, C)).s === 200, 'recepción le asigna entrenador a Carla');
