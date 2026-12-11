@@ -248,7 +248,7 @@ export interface FilaPersonalizado {
   deudaTexto: string | null;
   pagos: number;
   /** Todos sus pagos con ese entrenador (el más reciente primero) */
-  historial?: Array<{ id: number; fecha: Date; precioTexto: string; duracion: string; periodo: string; ticket: number | null; sinCobro: boolean }>;
+  historial?: Array<{ id: number; fecha: Date; precioTexto: string; duracion: string; periodo: string; fechaInicio: string; fechaFin: string; ticket: number | null; sinCobro: boolean }>;
 }
 
 /**
@@ -393,6 +393,8 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
           precioTexto: r.ventaId ? fmt(Number(r.precio), r.moneda) : 'Sin cobro',
           duracion: describirDuracion({ tipoDuracion: r.tipoDuracion, cantidad: r.cantidad }),
           periodo: `${diaMes(r.fechaInicio)} → ${diaMes(r.fechaFin)}`,
+          fechaInicio: r.fechaInicio,
+          fechaFin: r.fechaFin,
           ticket: r.ticket,
           sinCobro: !r.ventaId,
         })),
@@ -451,7 +453,7 @@ const ORDEN: Record<EstadoPersonalizado, number> = { debe: 0, vencido: 1, vence:
 /** Personalizados vigentes del cliente (para la caja y su ficha). */
 export async function personalizadosDeSocio(socioId: string) {
   const filas = (await tableroPersonalizados({ socioId, diasVencidos: 120 })).filter((f) => f.estado !== 'sin_pago');
-  return filas.map((f) => ({ entrenadorId: f.entrenadorId, entrenador: f.entrenador, estado: f.estado, estadoTexto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, deudaTexto: f.deudaTexto, ultimo: f.ultimo, sinCobro: f.ultimoPago?.sinCobro ?? false, semana: f.semana, pagoEl: f.ultimoPago?.fecha ?? null }));
+  return filas.map((f) => ({ entrenadorId: f.entrenadorId, entrenador: f.entrenador, estado: f.estado, estadoTexto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, deudaTexto: f.deudaTexto, ultimo: f.ultimo, sinCobro: f.ultimoPago?.sinCobro ?? false, semana: f.semana, pagoEl: f.ultimoPago?.fecha ?? null, periodos: f.historial ?? [] }));
 }
 
 // ═════════════ Ajustes de la administración (no pasan por caja) ═════════════

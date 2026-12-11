@@ -153,7 +153,7 @@ sociosRouter.get(
       membresias: esDueno ? membresias : membresias.map(({ precio: _p, ...m }) => m),
       asistencias,
       deudas,
-      personalizados,
+      personalizados: esDueno ? personalizados : personalizados.map((p) => ({ ...p, periodos: p.periodos.map(({ precioTexto: _t, ...x }) => x) })),
       /** Precio especial de personalizado acordado con este cliente */
       preciosPersonalizado: preciosPz,
     });
