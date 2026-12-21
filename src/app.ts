@@ -7,10 +7,11 @@ import express, { Router } from 'express';
 import helmet from 'helmet';
 import { env } from './config/env.js';
 import { checkDatabase } from './db/index.js';
-import { errorHandler, notFound, unauthorized } from './lib/http.js';
+import { ah, errorHandler, notFound, unauthorized } from './lib/http.js';
 import { gestionCaja, requireAuth, requireEntrenador, requireSocio, soloDueno, tokenEquipoOEntrenador } from './middleware/auth.js';
 import { clienteAuthRouter, clienteRouter } from './modules/app-cliente/cliente.routes.js';
 import { auditoriaRouter } from './modules/auditoria/auditoria.routes.js';
+import { listarAvisos } from './modules/avisos/avisos.service.js';
 import { coachRouter } from './modules/app-entrenador/coach.routes.js';
 import { verArchivo } from './modules/archivos/archivos.routes.js';
 import { entrenadorFotoHandler, entrenadoresRouter } from './modules/entrenadores/entrenadores.routes.js';
@@ -106,6 +107,8 @@ export function createApp() {
   api.use('/dashboard', gestionCaja, dashboardRouter);
   api.use('/finanzas', gestionCaja, finanzasRouter);
   api.use('/inventario', gestionCaja, inventarioRouter);
+  // Avisos de cambios (cobros corregidos, fechas, tickets anulados, liquidaciones…)
+  api.get('/avisos', gestionCaja, ah(async (_req, res) => res.json(await listarAvisos())));
 
   // ── Solo dueño: equipo e integraciones ──
   api.use('/usuarios', soloDueno, usuariosRouter);

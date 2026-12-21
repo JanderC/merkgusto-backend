@@ -68,5 +68,20 @@ await call('POST', `/entrenadores/pagos/${liq.j.id}/anular`, { motivo: 'prueba e
 const tras = await call('PUT', `/personalizados/${xl.id}/cobro`, body, D);
 check(tras.s === 200, 'anulada la liquidación, ya se puede corregir', tras.j);
 
+console.log('\n── Avisos de cambios');
+const av = (await call('GET', '/avisos', null, D)).j;
+const avCobro = av.find((x) => x.accion === 'personalizado.cobro_corregido' && x.cliente?.includes(`Leila Cz ${sfx}`));
+check(avCobro && /Antes: 1 mes por COP 100\.000/.test(avCobro.detalle) && /Ahora: 1 semana por COP 25\.000/.test(avCobro.detalle) && avCobro.motivo === body.motivo, 'administración ve el aviso del cobro corregido (antes, ahora y motivo)', avCobro);
+check(av.some((x) => x.accion === 'entrenador.pago_anulado' && x.entrenador === `Yusep ${sfx}` && /125\.000/.test(x.titulo)), 'y el de la liquidación anulada con su monto');
+check((await call('GET', '/avisos', null, C)).s === 403, 'la cajera no ve los avisos de administración');
+await call('PUT', `/entrenadores/${ent.id}/acceso`, { usuario: `yz${sfx}`, password: 'clave123' }, D);
+const E = (await call('POST', '/auth/login', { usuario: `yz${sfx}`, password: 'clave123' })).j.token;
+const avE = (await call('GET', '/coach/avisos', null, E)).j;
+check(Array.isArray(avE) && avE.filter((x) => x.accion === 'personalizado.cobro_corregido').length === 2 && avE.some((x) => /Se anuló tu pago de COP 125\.000/.test(x.titulo)), 'el entrenador ve los cambios de sus clientes y de su pago', avE.map((x) => x.titulo));
+const otro = (await call('POST', '/entrenadores', { nombre: `Otro ${sfx}`, pin: '6612', pagoTipo: 'ninguno' }, D)).j;
+await call('PUT', `/entrenadores/${otro.id}/acceso`, { usuario: `oz${sfx}`, password: 'clave123' }, D);
+const E2 = (await call('POST', '/auth/login', { usuario: `oz${sfx}`, password: 'clave123' })).j.token;
+check((await call('GET', '/coach/avisos', null, E2)).j.every((x) => !x.cliente?.includes(sfx)), 'otro entrenador no ve los avisos ajenos');
+
 console.log(`\n${ok} OK · ${fail} fallas`);
 process.exit(fail ? 1 : 0);

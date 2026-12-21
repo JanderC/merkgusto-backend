@@ -24,6 +24,7 @@ import { entrenadorActual, tokenEntrenador } from '../../middleware/auth.js';
 import { baseClases, cargarClase, claseSchema, coberturas, diaLocal, inicioDe, inscribirEnClase, limpiarCar, pasarAClase } from '../clases/clases.routes.js';
 import { describirDuracion, vigenciaDesdeFilas } from '../membresias/membresias.service.js';
 import { adelantosPendientes } from '../entrenadores/adelantos.service.js';
+import { listarAvisos } from '../avisos/avisos.service.js';
 import { porLiquidar, semanaDelPeriodo, tableroPersonalizados, type FilaPersonalizado } from '../personalizados/personalizados.service.js';
 import { getTasas } from '../tasas/tasas.service.js';
 import { crearRutina, diasSchema, editarRutina, entrenos, generarEnlace, mediciones, medicionSchema, rutinas, rutinaSchema, socioExiste } from '../socios/progreso.service.js';
@@ -221,6 +222,14 @@ coachRouter.get(
   '/clientes',
   ah(async (req, res) => {
     res.json(await misClientes(entrenadorActual(req).id));
+  }),
+);
+
+/** Avisos de cambios que le tocan (cobros corregidos de sus clientes, sus pagos…). */
+coachRouter.get(
+  '/avisos',
+  ah(async (req, res) => {
+    res.json(await listarAvisos({ entrenadorId: entrenadorActual(req).id, dias: 14, limite: 30 }));
   }),
 );
 
