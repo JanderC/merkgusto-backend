@@ -12,7 +12,7 @@ import { convertir, fmt, MONEDA_REF, redondear } from '../../lib/monedas.js';
 import { hoy } from '../../lib/util.js';
 import { gestionCaja, usuarioActual } from '../../middleware/auth.js';
 import { getTasas } from '../tasas/tasas.service.js';
-import { corregirCobroPersonalizado, editarFechasPersonalizado, personalizadoSinCobro, personalizadosDeSocio, porLiquidar, tableroPersonalizados } from './personalizados.service.js';
+import { cambiarEntrenadorPersonalizado, corregirCobroPersonalizado, editarFechasPersonalizado, personalizadoSinCobro, personalizadosDeSocio, porLiquidar, tableroPersonalizados } from './personalizados.service.js';
 
 export const personalizadosRouter = Router();
 
@@ -139,6 +139,17 @@ personalizadosRouter.put(
       req.body,
     );
     res.json(await corregirCobroPersonalizado({ id, ...b, usuarioId: usuarioActual(req).id }));
+  }),
+);
+
+/** Cambiar el entrenador (la cajera eligió el que no era): lo que le toca pasa al correcto. */
+personalizadosRouter.put(
+  '/:id/entrenador',
+  gestionCaja,
+  ah(async (req, res) => {
+    const id = z.coerce.number().int().positive().parse(req.params.id);
+    const b = parse(z.object({ entrenadorId: z.string().uuid(), motivo: z.string().trim().min(3, 'Escribe el motivo del cambio').max(200) }), req.body);
+    res.json(await cambiarEntrenadorPersonalizado({ id, ...b, usuarioId: usuarioActual(req).id }));
   }),
 );
 

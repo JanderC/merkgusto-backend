@@ -83,5 +83,29 @@ await call('PUT', `/entrenadores/${otro.id}/acceso`, { usuario: `oz${sfx}`, pass
 const E2 = (await call('POST', '/auth/login', { usuario: `oz${sfx}`, password: 'clave123' })).j.token;
 check((await call('GET', '/coach/avisos', null, E2)).j.every((x) => !x.cliente?.includes(sfx)), 'otro entrenador no ve los avisos ajenos');
 
+console.log('\n── Cambiar el entrenador (la cajera eligió el que no era)');
+const rol = (await call('POST', '/entrenadores', { nombre: `Rolando ${sfx}`, pin: '6613', pagoTipo: 'ninguno', pagoMoneda: 'COP', personalizadoPrecio: 100000, personalizadoSemanal: 25000, personalizadoMoneda: 'COP', personalizadoComision: 80 }, D)).j;
+await call('PUT', `/entrenadores/${rol.id}/acceso`, { usuario: `rz${sfx}`, password: 'clave123' }, D);
+const R = (await call('POST', '/auth/login', { usuario: `rz${sfx}`, password: 'clave123' })).j.token;
+const s3 = await nuevoSocio('Lenis');
+const v3 = await call('POST', '/pos/ventas', { socioId: s3.id, items: [{ tipo: 'personalizado', entrenadorId: ent.id, periodo: 'semanas', cantidad: 1 }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 25000 }] }, C);
+const x3 = (await ficha(s3.id)).periodos[0];
+check((await call('PUT', `/personalizados/${x3.id}/entrenador`, { entrenadorId: rol.id, motivo: 'era de Rolando' }, C)).s === 403, 'la cajera no puede cambiarlo');
+const ce = await call('PUT', `/personalizados/${x3.id}/entrenador`, { entrenadorId: rol.id, motivo: 'era de Rolando' }, D);
+check(ce.s === 200 && ce.j.entrenador === `Rolando ${sfx}`, 'el dueño lo pasa a Rolando', ce.j);
+const f3 = (await call('GET', `/socios/${s3.id}`, null, D)).j;
+check(f3.personalizados[0].entrenadorId === rol.id && f3.personalizados.length === 1, 'la ficha muestra el personalizado con Rolando');
+const nomR = (await call('GET', `/entrenadores/nomina?desde=${hoy}&hasta=${hoy}`, null, D)).j.find((n) => n.id === rol.id);
+check(nomR.personalizados.monto === 20000, 'a Rolando le toca con su comisión (80% de 25.000)', nomR.personalizados);
+const tk3 = (await call('GET', `/caja/turnos/${turno.id}`, null, D)).j.ventas.find((v) => v.numero === v3.j.numero);
+check(JSON.stringify(tk3).includes(`Rolando ${sfx}`), 'el ticket dice Rolando');
+const pzY = (await call('GET', '/coach/personalizados', null, E)).j;
+check(!JSON.stringify(pzY).includes(`Lenis Cz ${sfx}`), 'ya no sale en la lista de Yusep');
+const pzR = (await call('GET', '/coach/personalizados', null, R)).j;
+check(JSON.stringify(pzR).includes(`Lenis Cz ${sfx}`), 'sale en la lista de Rolando');
+check((await call('GET', '/coach/avisos', null, R)).j.some((x) => /Te pasaron el personalizado de Lenis/.test(x.titulo)), 'Rolando recibe el aviso');
+check((await call('GET', '/coach/avisos', null, E)).j.some((x) => /Se quitó de tu lista el personalizado de Lenis/.test(x.titulo)), 'Yusep también');
+check((await call('PUT', `/personalizados/${xl.id}/entrenador`, { entrenadorId: rol.id, motivo: 'x x x' }, D)).s === 200, 'con la liquidación anulada sí se deja');
+
 console.log(`\n${ok} OK · ${fail} fallas`);
 process.exit(fail ? 1 : 0);

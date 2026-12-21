@@ -14,6 +14,7 @@ import { fmt } from '../../lib/monedas.js';
 export const ACCIONES_AVISO = [
   'personalizado.cobro_corregido',
   'personalizado.editado',
+  'personalizado.entrenador_cambiado',
   'personalizado.sin_cobro',
   'entrenador.pago',
   'entrenador.pago_anulado',
@@ -49,7 +50,8 @@ interface Fila {
   pagoMoneda: string | null;
 }
 
-function texto(f: Fila, paraEntrenador: boolean) {
+function texto(f: Fila, quien?: string) {
+  const paraEntrenador = !!quien;
   const d = (f.detalle ?? {}) as Det;
   const a = (d.antes ?? {}) as Det;
   const b = (d.despues ?? {}) as Det;
@@ -65,6 +67,12 @@ function texto(f: Fila, paraEntrenador: boolean) {
       };
     case 'personalizado.editado':
       return { titulo: `Cambiaron las fechas del personalizado${cli}${con}`, detalle: `${dia(a.fechaInicio)}–${dia(a.fechaFin)} → ${dia(b.fechaInicio)}–${dia(b.fechaFin)}`, motivo };
+    case 'personalizado.entrenador_cambiado':
+      return paraEntrenador
+        ? quien === d.entrenadorId
+          ? { titulo: `Te pasaron el personalizado${cli}`, detalle: `Estaba a nombre de ${s(d.antes)}; ahora es tuyo`, motivo }
+          : { titulo: `Se quitó de tu lista el personalizado${cli}`, detalle: `Era de ${s(d.despues)}`, motivo }
+        : { titulo: `Se cambió el entrenador del personalizado${cli}`, detalle: `${s(d.antes)} → ${s(d.despues)}`, motivo };
     case 'personalizado.sin_cobro':
       return { titulo: `Se registró un personalizado sin cobro${cli}${con}`, detalle: `Del ${dia(d.fechaInicio)} al ${dia(d.fechaFin)}`, motivo };
     case 'entrenador.pago':
@@ -121,8 +129,8 @@ export async function listarAvisos(o: { entrenadorId?: string; dias?: number; li
     .orderBy('a.id', 'desc')
     .limit(o.limite ?? 60);
   if (o.entrenadorId) {
-    q = q.where(sql<boolean>`coalesce(a.detalle->>'entrenadorId', p.entrenador_id::text, ep.entrenador_id::text) = ${o.entrenadorId}`);
+    q = q.where(sql<boolean>`(coalesce(a.detalle->>'entrenadorId', p.entrenador_id::text, ep.entrenador_id::text) = ${o.entrenadorId} or a.detalle->>'entrenadorAnteriorId' = ${o.entrenadorId})`);
   }
   const filas = (await q.execute()) as Fila[];
-  return filas.map((f) => ({ id: f.id, fecha: f.creadoEn, accion: f.accion, quien: f.usuario ?? 'Sistema', entrenador: f.entrenador, cliente: f.cliente, ...texto(f, !!o.entrenadorId) }));
+  return filas.map((f) => ({ id: f.id, fecha: f.creadoEn, accion: f.accion, quien: f.usuario ?? 'Sistema', entrenador: f.entrenador, cliente: f.cliente, ...texto(f, o.entrenadorId) }));
 }

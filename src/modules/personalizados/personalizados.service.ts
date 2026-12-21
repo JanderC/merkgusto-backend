@@ -511,6 +511,55 @@ export async function editarFechasPersonalizado(id: number, fechaInicio: string,
 }
 
 /**
+ * Cambiar el entrenador de un personalizado (la cajera eligió el que no era).
+ * Lo que le toca pasa al nuevo entrenador con su comisión; el cliente queda como suyo.
+ * El cobro no cambia. Solo si todavía no se le pagó al entrenador anterior.
+ */
+export async function cambiarEntrenadorPersonalizado(a: { id: number; entrenadorId: string; usuarioId: string; motivo: string }) {
+  return db.transaction().execute(async (trx) => {
+    const p = await trx
+      .selectFrom('personalizados as p')
+      .innerJoin('entrenadores as e', 'e.id', 'p.entrenadorId')
+      .select(['p.id', 'p.socioId', 'p.ventaId', 'p.estado', 'p.entrenadorId', 'p.entrenadorPagoId', 'p.precio', 'p.moneda', sql<string>`trim(e.nombre || ' ' || e.apellido)`.as('entrenador')])
+      .where('p.id', '=', a.id)
+      .forUpdate(['p'])
+      .executeTakeFirst();
+    if (!p) throw notFound('Personalizado no encontrado');
+    if (p.estado !== 'activa') throw badRequest('Ese personalizado está anulado');
+    if (p.entrenadorId === a.entrenadorId) throw badRequest('Ya está con ese entrenador');
+    if (p.entrenadorPagoId) {
+      throw conflict(`Ese personalizado ya entró en la liquidación #${p.entrenadorPagoId} a ${p.entrenador}. Anula primero esa liquidación en Pagos, cambia el entrenador y vuelve a liquidar.`);
+    }
+    const e = await trx.selectFrom('entrenadores').select(['id', 'nombre', 'apellido', 'activo', 'personalizadoComision']).where('id', '=', a.entrenadorId).executeTakeFirst();
+    if (!e || !e.activo) throw badRequest('Ese entrenador no existe o está inactivo');
+    const nombre = `${e.nombre} ${e.apellido}`.trim();
+    const comision = Number(e.personalizadoComision);
+    const montoEntrenador = redondear((Number(p.precio) * comision) / 100, p.moneda);
+    await trx.updateTable('personalizados').set({ entrenadorId: e.id, comisionPct: comision, montoEntrenador }).where('id', '=', p.id).execute();
+    if (p.ventaId) {
+      await trx
+        .updateTable('ventaItems')
+        .set({ descripcion: sql`replace(descripcion, ${`con ${p.entrenador}`}, ${`con ${nombre}`})` })
+        .where('ventaId', '=', p.ventaId)
+        .where('tipo', '=', 'personalizado')
+        .where('referenciaId', '=', p.id)
+        .execute();
+    }
+    // El cliente queda con el nuevo entrenador (lo ve en su app), si estaba con el anterior
+    await trx.updateTable('socios').set({ entrenadorId: e.id }).where('id', '=', p.socioId).where('entrenadorId', '=', p.entrenadorId).execute();
+    await trx
+      .insertInto('auditoria')
+      .values({
+        usuarioId: a.usuarioId,
+        accion: 'personalizado.entrenador_cambiado',
+        detalle: JSON.stringify({ personalizadoId: p.id, socioId: p.socioId, entrenadorId: e.id, entrenadorAnteriorId: p.entrenadorId, antes: p.entrenador, despues: nombre, motivo: a.motivo }),
+      })
+      .execute();
+    return { entrenador: nombre, anterior: p.entrenador };
+  });
+}
+
+/**
  * Corregir lo que se cobró de un personalizado (ej. la cajera marcó "mes" y pagaron la semana).
  * Cambia el periodo, el precio y las fechas, y ajusta el ticket y su pago para que el cierre
  * de caja y lo que le toca al entrenador queden con lo que de verdad se cobró.
