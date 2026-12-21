@@ -12,7 +12,7 @@ import { convertir, fmt, MONEDA_REF, redondear } from '../../lib/monedas.js';
 import { hoy } from '../../lib/util.js';
 import { gestionCaja, usuarioActual } from '../../middleware/auth.js';
 import { getTasas } from '../tasas/tasas.service.js';
-import { editarFechasPersonalizado, personalizadoSinCobro, personalizadosDeSocio, porLiquidar, tableroPersonalizados } from './personalizados.service.js';
+import { corregirCobroPersonalizado, editarFechasPersonalizado, personalizadoSinCobro, personalizadosDeSocio, porLiquidar, tableroPersonalizados } from './personalizados.service.js';
 
 export const personalizadosRouter = Router();
 
@@ -118,6 +118,27 @@ personalizadosRouter.put(
       .values({ usuarioId: usuarioActual(req).id, accion: 'personalizado.editado', detalle: JSON.stringify({ personalizadoId: id, antes: r.antes, despues: { fechaInicio: b.fechaInicio, fechaFin: b.fechaFin }, motivo: b.motivo }) })
       .execute();
     res.json({ ok: true });
+  }),
+);
+
+/** Corregir lo que se cobró (ej. marcaron "mes" y pagaron la semana): ajusta el ticket, el cierre y lo del entrenador. */
+personalizadosRouter.put(
+  '/:id/cobro',
+  gestionCaja,
+  ah(async (req, res) => {
+    const id = z.coerce.number().int().positive().parse(req.params.id);
+    const b = parse(
+      z.object({
+        periodo: z.enum(['semanas', 'meses']),
+        cantidad: z.number().int().min(1).max(24),
+        precio: z.number().positive().max(1e10),
+        fechaInicio: fechaISO,
+        fechaFin: fechaISO,
+        motivo: z.string().trim().min(3, 'Escribe el motivo del cambio').max(200),
+      }),
+      req.body,
+    );
+    res.json(await corregirCobroPersonalizado({ id, ...b, usuarioId: usuarioActual(req).id }));
   }),
 );
 

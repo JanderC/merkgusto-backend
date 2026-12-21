@@ -19,9 +19,10 @@ import { getConfig } from '../configuracion/config.service.js';
 import { db, type Db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { badRequest, conflict, notFound } from '../../lib/http.js';
-import { convertir, fmt, redondear, type Tasas } from '../../lib/monedas.js';
+import { convertir, fmt, MONEDA_REF, redondear, totalesPorMoneda, type Tasas } from '../../lib/monedas.js';
 import { diasEntre, hoy, sumarDias } from '../../lib/util.js';
 import { calcularFin, describirDuracion } from '../membresias/membresias.service.js';
+import { getTasas } from '../tasas/tasas.service.js';
 
 export type PeriodoPersonalizado = 'meses' | 'semanas';
 export const DIAS_AVISO = 5;
@@ -248,7 +249,7 @@ export interface FilaPersonalizado {
   deudaTexto: string | null;
   pagos: number;
   /** Todos sus pagos con ese entrenador (el más reciente primero) */
-  historial?: Array<{ id: number; fecha: Date; precioTexto: string; duracion: string; periodo: string; fechaInicio: string; fechaFin: string; ticket: number | null; sinCobro: boolean }>;
+  historial?: Array<{ id: number; fecha: Date; precioTexto: string; duracion: string; periodo: string; fechaInicio: string; fechaFin: string; ticket: number | null; sinCobro: boolean; tipoDuracion: string; cantidad: number; precio: number; moneda: Moneda; liquidado: boolean }>;
 }
 
 /**
@@ -275,6 +276,7 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       'p.moneda',
       'p.creadoEn',
       'p.ventaId',
+      'p.entrenadorPagoId',
       'v.numero as ticket',
       's.codigo',
       's.telefono',
@@ -397,6 +399,11 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
           fechaFin: r.fechaFin,
           ticket: r.ticket,
           sinCobro: !r.ventaId,
+          tipoDuracion: r.tipoDuracion,
+          cantidad: r.cantidad,
+          precio: Number(r.precio),
+          moneda: r.moneda,
+          liquidado: !!r.entrenadorPagoId,
         })),
     });
   }
@@ -501,6 +508,92 @@ export async function editarFechasPersonalizado(id: number, fechaInicio: string,
   if (p.fechaInicio === fechaInicio && p.fechaFin === fechaFin) throw badRequest('No cambiaste nada');
   await db.updateTable('personalizados').set({ fechaInicio, fechaFin }).where('id', '=', id).execute();
   return { antes: { fechaInicio: p.fechaInicio, fechaFin: p.fechaFin }, socioId: p.socioId, entrenadorId: p.entrenadorId };
+}
+
+/**
+ * Corregir lo que se cobró de un personalizado (ej. la cajera marcó "mes" y pagaron la semana).
+ * Cambia el periodo, el precio y las fechas, y ajusta el ticket y su pago para que el cierre
+ * de caja y lo que le toca al entrenador queden con lo que de verdad se cobró.
+ * Solo si todavía no se le pagó al entrenador y el ticket se pagó con un solo pago, sin vuelto.
+ */
+export async function corregirCobroPersonalizado(a: { id: number; periodo: PeriodoPersonalizado; cantidad: number; precio: number; fechaInicio: string; fechaFin: string; usuarioId: string; motivo: string }) {
+  if (a.fechaFin < a.fechaInicio) throw badRequest('La fecha de vencimiento no puede ser antes del inicio');
+  return db.transaction().execute(async (trx) => {
+    const p = await trx
+      .selectFrom('personalizados as p')
+      .innerJoin('entrenadores as e', 'e.id', 'p.entrenadorId')
+      .select(['p.id', 'p.ventaId', 'p.estado', 'p.entrenadorPagoId', 'p.moneda', 'p.precio', 'p.comisionPct', 'p.tipoDuracion', 'p.cantidad', 'p.fechaInicio', 'p.fechaFin', 'p.montoEntrenador', sql<string>`trim(e.nombre || ' ' || e.apellido)`.as('entrenador')])
+      .where('p.id', '=', a.id)
+      .forUpdate(['p'])
+      .executeTakeFirst();
+    if (!p) throw notFound('Personalizado no encontrado');
+    if (p.estado !== 'activa') throw badRequest('Ese personalizado está anulado');
+    if (!p.ventaId) throw badRequest('Ese personalizado se registró sin cobro: solo se le pueden cambiar las fechas');
+    if (p.entrenadorPagoId) {
+      throw conflict(`Ese personalizado ya entró en la liquidación #${p.entrenadorPagoId} a ${p.entrenador}. Anula primero esa liquidación en Pagos, corrige el cobro y vuelve a liquidar.`);
+    }
+    const v = await trx.selectFrom('ventas').select(['id', 'numero', 'estado', 'tasas']).where('id', '=', p.ventaId).forUpdate().executeTakeFirstOrThrow();
+    if (v.estado !== 'pagada') throw badRequest('Ese ticket está anulado');
+    const deuda = await trx.selectFrom('deudas').select('id').where('ventaId', '=', v.id).where('estado', '=', 'pendiente').executeTakeFirst();
+    if (deuda) throw badRequest('Ese ticket tiene una deuda pendiente: corrígelo anulando el ticket y cobrándolo de nuevo');
+    const pagos = await trx.selectFrom('ventaPagos').selectAll().where('ventaId', '=', v.id).execute();
+    if (pagos.length !== 1 || pagos[0]!.esVuelto || pagos[0]!.moneda !== p.moneda) {
+      throw badRequest(`El ticket #${v.numero} se pagó con varios pagos, con vuelto o en otra moneda: corrígelo anulando el ticket y cobrándolo de nuevo`);
+    }
+    const pago = pagos[0]!;
+    const items = await trx.selectFrom('ventaItems').selectAll().where('ventaId', '=', v.id).execute();
+    const item = items.find((i) => i.tipo === 'personalizado' && i.referenciaId === p.id);
+    if (!item) throw badRequest('No encontré ese personalizado en su ticket');
+    const precio = redondear(a.precio, p.moneda);
+    const diferencia = redondear(precio - Number(item.subtotal), p.moneda);
+    const nuevoPago = redondear(Number(pago.montoMoneda) + diferencia, p.moneda);
+    if (nuevoPago <= 0) throw badRequest('Con ese precio el ticket quedaría en cero: mejor anúlalo');
+    const t = (v.tasas as Tasas | null) ?? (await getTasas());
+    const duracion = describirDuracion({ tipoDuracion: a.periodo, cantidad: a.cantidad });
+    const descripcion = `${item.descripcion.replace(/\(\d+ (semanas?|mes(es)?)\)/, `(${duracion})`)}${item.descripcion.includes('corregido') ? '' : ' · corregido'}`;
+    await trx
+      .updateTable('ventaItems')
+      .set({ descripcion, cantidad: 1, precioUnitario: precio, subtotal: precio, subtotalRef: redondear(convertir(precio, p.moneda, MONEDA_REF, t), MONEDA_REF) })
+      .where('id', '=', item.id)
+      .execute();
+    const totales = totalesPorMoneda(
+      items.map((i) => ({ monto: i.id === item.id ? precio : Number(i.subtotal), moneda: i.moneda })),
+      t,
+    );
+    const totalRef = totales[MONEDA_REF];
+    await trx
+      .updateTable('ventas')
+      .set({ totalRef, pagadoRef: totalRef, totales: JSON.stringify(totales), total: redondear(convertir(totalRef, MONEDA_REF, 'USD', t), 'USD') })
+      .where('id', '=', v.id)
+      .execute();
+    await trx
+      .updateTable('ventaPagos')
+      .set({ montoMoneda: nuevoPago, montoRef: totalRef, fraccion: 1, monto: redondear(convertir(nuevoPago, p.moneda, 'USD', t), 'USD') })
+      .where('id', '=', pago.id)
+      .execute();
+    const montoEntrenador = redondear((precio * Number(p.comisionPct)) / 100, p.moneda);
+    await trx
+      .updateTable('personalizados')
+      .set({ tipoDuracion: a.periodo, cantidad: a.cantidad, precio, montoEntrenador, fechaInicio: a.fechaInicio, fechaFin: a.fechaFin })
+      .where('id', '=', p.id)
+      .execute();
+    await trx
+      .insertInto('auditoria')
+      .values({
+        usuarioId: a.usuarioId,
+        accion: 'personalizado.cobro_corregido',
+        detalle: JSON.stringify({
+          personalizadoId: p.id,
+          ticket: v.numero,
+          motivo: a.motivo,
+          antes: { periodo: p.tipoDuracion, cantidad: p.cantidad, precio: Number(p.precio), pago: Number(pago.montoMoneda), fechaInicio: p.fechaInicio, fechaFin: p.fechaFin },
+          despues: { periodo: a.periodo, cantidad: a.cantidad, precio, pago: nuevoPago, fechaInicio: a.fechaInicio, fechaFin: a.fechaFin },
+          moneda: p.moneda,
+        }),
+      })
+      .execute();
+    return { ticket: v.numero, precioTexto: fmt(precio, p.moneda), diferenciaTexto: fmt(diferencia, p.moneda), diferencia };
+  });
 }
 
 // ═════════════ Lo que le toca al entrenador ═════════════
