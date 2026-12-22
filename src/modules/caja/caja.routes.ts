@@ -245,7 +245,7 @@ posRouter.post(
   }),
 );
 
-// ── Devoluciones: solo con el código de un supervisor ──
+// ── Devoluciones: sin código; queda quién la hizo y llega un aviso a administración ──
 posRouter.get(
   '/devoluciones/ticket/:numero',
   ah(async (req, res) => {
@@ -261,12 +261,13 @@ posRouter.post(
     const b = parse(
       z.object({
         ventaId: z.string().uuid(),
-        items: z.array(z.object({ ventaItemId: z.number().int().positive(), cantidad: z.number().int().min(0).max(500) })).min(1).max(50),
+        items: z.array(z.object({ ventaItemId: z.number().int().positive(), cantidad: z.number().int().min(0).max(500), reingresa: z.boolean().optional() })).min(1).max(50),
         metodo: z.string().max(20),
         moneda,
         motivo: z.string().trim().min(4, 'Escribe el motivo de la devolución').max(200),
         reingresaStock: z.boolean().default(true),
-        pin: z.string().trim().min(1, 'Falta el código del supervisor').max(12),
+        /** Ya no se pide (compatibilidad con pantallas viejas) */
+        pin: z.string().max(12).nullish(),
       }),
       req.body,
     );

@@ -21,6 +21,7 @@ import {
   registrarCompra,
   resumenInventario,
 } from './inventario.service.js';
+import { alertasInventario, analisisInventario } from './analisis.service.js';
 
 export const inventarioRouter = Router();
 const fecha = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -35,6 +36,17 @@ const opcional = (max: number) =>
     .transform((v) => v || null);
 
 inventarioRouter.get('/resumen', ah(async (_req, res) => res.json(await resumenInventario())));
+
+/** Margen por producto, sugerencia de pedido, costos que subieron, vencimientos, merma y faltantes. */
+inventarioRouter.get(
+  '/analisis',
+  ah(async (req, res) => {
+    const q = parse(z.object({ dias: z.coerce.number().int().min(7).max(180).optional(), desde: fecha.optional(), hasta: fecha.optional() }), req.query);
+    res.json(await analisisInventario(q));
+  }),
+);
+/** Para la campanita: lotes vencidos o por vencer. */
+inventarioRouter.get('/alertas', ah(async (_req, res) => res.json(await alertasInventario())));
 
 // ── Proveedores ──
 const proveedorSchema = z.object({
@@ -136,6 +148,7 @@ inventarioRouter.post(
               cantidad: z.number().int().min(1, 'La cantidad debe ser al menos 1').max(100_000),
               costoUnitario: z.number().min(0).max(1e12),
               precioVenta: z.number().min(0).max(1e12).nullish(),
+              vence: fecha.nullish(),
             }),
           )
           .min(1, 'Agrega al menos un producto')

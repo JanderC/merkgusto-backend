@@ -9,8 +9,10 @@
  */
 import { sql } from 'kysely';
 import { db } from '../../db/index.js';
-import { MONEDA_REF, redondear } from '../../lib/monedas.js';
+import { convertir, fmt, MONEDA_REF, MONEDAS, redondear } from '../../lib/monedas.js';
 import { hoy } from '../../lib/util.js';
+import { loQueDebemos } from '../por-pagar/por-pagar.service.js';
+import { getTasas } from '../tasas/tasas.service.js';
 import { rentabilidad } from './rentabilidad.service.js';
 
 const r = (n: number) => redondear(n, MONEDA_REF);
@@ -66,6 +68,64 @@ async function lineasPorPeriodo(desde: string, hasta: string) {
   return { personalizados: r(Number(de('personalizado')?.monto ?? 0)), abonos: r(Number(de('abono')?.monto ?? 0)), planesVendidos: Number(de('membresia')?.cantidad ?? 0) };
 }
 
+/**
+ * Cuánto debo y cuánto me deben, hoy:
+ *  • Debo: facturas de proveedor a crédito y cuentas por pagar (lo de "Lo que debemos").
+ *  • Me deben: lo que los clientes quedaron debiendo (fiado), con los que más deben y lo que lleva más de 30 días.
+ */
+async function cuentas() {
+  const [debemos, deudas, t] = await Promise.all([
+    loQueDebemos(),
+    db
+      .selectFrom('deudas as d')
+      .innerJoin('socios as s', 's.id', 'd.socioId')
+      .select(['d.socioId', 'd.moneda', 'd.saldo', 'd.creadoEn', sql<string>`trim(s.nombre || ' ' || s.apellido)`.as('cliente')])
+      .where('d.estado', '=', 'pendiente')
+      .where('d.saldo', '>', 0)
+      .execute(),
+    getTasas(),
+  ]);
+  const ref = (n: number, m: (typeof deudas)[number]['moneda']) => convertir(n, m, MONEDA_REF, t);
+  const totalRef = r(deudas.reduce((s, d) => s + ref(Number(d.saldo), d.moneda), 0));
+  const hace30 = Date.now() - 30 * 86_400_000;
+  const viejas = deudas.filter((d) => new Date(d.creadoEn).getTime() < hace30);
+  const porCliente = new Map<string, { cliente: string; ref: number; desde: Date }>();
+  for (const d of deudas) {
+    const x = porCliente.get(d.socioId) ?? { cliente: d.cliente, ref: 0, desde: d.creadoEn };
+    x.ref += ref(Number(d.saldo), d.moneda);
+    if (d.creadoEn < x.desde) x.desde = d.creadoEn;
+    porCliente.set(d.socioId, x);
+  }
+  const porMoneda = (xs: Array<{ moneda: (typeof deudas)[number]['moneda']; saldo: number }>) =>
+    MONEDAS.map((m) => ({ moneda: m, saldo: redondear(xs.filter((x) => x.moneda === m).reduce((s, x) => s + x.saldo, 0), m) }))
+      .filter((x) => x.saldo > 0)
+      .map((x) => fmt(x.saldo, x.moneda))
+      .join(' + ');
+  const meDeben = {
+    totalRef,
+    texto: porMoneda(deudas.map((d) => ({ moneda: d.moneda, saldo: Number(d.saldo) }))),
+    clientes: porCliente.size,
+    viejasRef: r(viejas.reduce((s, d) => s + ref(Number(d.saldo), d.moneda), 0)),
+    viejas: new Set(viejas.map((d) => d.socioId)).size,
+    top: [...porCliente.values()]
+      .sort((a, b) => b.ref - a.ref)
+      .slice(0, 5)
+      .map((x) => ({ cliente: x.cliente, ref: r(x.ref), desde: x.desde })),
+  };
+  const debo = {
+    totalRef: debemos.totalRef,
+    texto: debemos.porMoneda.map((x) => x.texto).join(' + '),
+    mercanciaRef: debemos.mercanciaRef,
+    cuentasRef: debemos.cuentasRef,
+    vencidoRef: debemos.vencidas.ref,
+    vencidas: debemos.vencidas.cantidad,
+    vencePronto: debemos.vencePronto,
+    acreedores: debemos.porAcreedor.length,
+    top: debemos.porAcreedor.slice(0, 5).map((a) => ({ acreedor: a.acreedor, ref: a.saldoRef, vencidas: a.vencidas })),
+  };
+  return { debo, meDeben, balance: r(meDeben.totalRef - debo.totalRef) };
+}
+
 /** Un periodo completo: dinero, líneas y clientes */
 async function periodo(desde: string, hasta: string) {
   const [rent, lin, cli] = await Promise.all([rentabilidad(desde, hasta), lineasPorPeriodo(desde, hasta), clientesPorMes(desde, hasta)]);
@@ -90,6 +150,7 @@ async function periodo(desde: string, hasta: string) {
       fiado: r(rent.entro - vendido),
     },
     gananciaProductos: rent.productosResumen.ganancia,
+    devuelto: rent.devuelto,
     personalizados: lin.personalizados,
     planesVendidos: lin.planesVendidos,
     clientes: cli,
@@ -119,7 +180,7 @@ export async function rendimiento(meses = 12) {
 
   // El mes en curso contra el mismo corte (mismos días) del mes anterior y del año anterior
   const ant = mover(y, m, -1);
-  const [mesAnterior, anioAnterior] = await Promise.all([periodo(fechaDe(ant.y, ant.m, 1), fechaDe(ant.y, ant.m, d)), periodo(fechaDe(y - 1, m, 1), fechaDe(y - 1, m, d))]);
+  const [mesAnterior, anioAnterior, cxc] = await Promise.all([periodo(fechaDe(ant.y, ant.m, 1), fechaDe(ant.y, ant.m, d)), periodo(fechaDe(y - 1, m, 1), fechaDe(y - 1, m, d)), cuentas()]);
   const actual = mesesConDatos[mesesConDatos.length - 1]!;
   const comparar = (b: Awaited<ReturnType<typeof periodo>>) => ({
     desde: b.desde,
@@ -147,5 +208,7 @@ export async function rendimiento(meses = 12) {
     meses: mesesConDatos,
     actual: { ...actual, proyeccion, vsMesAnterior: comparar(mesAnterior), vsAnioAnterior: comparar(anioAnterior) },
     mejorMes: mejor ? { mes: mejor.mes, etiqueta: mejor.etiqueta, entro: mejor.entro } : null,
+    /** Hoy: cuánto debo y cuánto me deben */
+    cuentas: cxc,
   };
 }

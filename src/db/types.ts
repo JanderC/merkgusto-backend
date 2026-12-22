@@ -438,9 +438,11 @@ export interface AuditoriaTable {
 export interface DevolucionesTable {
   id: Generated<number>;
   ventaId: string;
-  turnoId: string;
+  /** null: la hizo administración sin caja abierta */
+  turnoId: string | null;
   cajeroId: string;
-  autorizadoPor: string;
+  /** Ya no se pide código de supervisor: null en las nuevas */
+  autorizadoPor: string | null;
   motivo: string;
   reingresaStock: Generated<boolean>;
   metodo: string;
@@ -460,6 +462,8 @@ export interface DevolucionItemsTable {
   cantidad: number;
   moneda: Moneda;
   subtotal: Num;
+  /** true: volvió al estante · false: dañado o vencido (merma) */
+  reingresa: Generated<boolean>;
 }
 
 export interface ProveedoresTable {
@@ -508,6 +512,8 @@ export interface CompraItemsTable {
   precioVenta: Num | null;
   precioAnterior: Num | null;
   productoNuevo: Generated<boolean>;
+  /** Vencimiento del lote (opcional) */
+  vence: string | Date | null;
 }
 
 export interface CompraPagosTable {
@@ -552,7 +558,7 @@ export interface CuentaPagarPagosTable {
   creadoEn: Generated<Date>;
 }
 
-export type TipoMovInventario = 'venta' | 'anulacion' | 'devolucion' | 'compra' | 'compra_anulada' | 'ajuste' | 'conteo';
+export type TipoMovInventario = 'venta' | 'anulacion' | 'devolucion' | 'compra' | 'compra_anulada' | 'ajuste' | 'conteo' | 'merma';
 
 export interface InventarioMovimientosTable {
   id: Generated<number>;

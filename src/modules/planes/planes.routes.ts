@@ -390,6 +390,7 @@ productosRouter.post(
         proveedorId: z.number().int().positive().nullish(),
         factura: z.string().trim().max(40).nullish(),
         pago: z.object({ metodo: z.string().max(20), turnoId: z.string().uuid().nullish() }).nullish(),
+        vence: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish(),
       }),
       req.body,
     );
@@ -400,14 +401,15 @@ productosRouter.post(
       const motivo = b.motivo?.trim() ?? '';
       if (motivo.length < 3) throw badRequest('Escribe el motivo de la salida');
       if (-b.cantidad > p.stock) throw badRequest(`Solo hay ${p.stock} en el inventario`);
-      await moverStock(db, { productoId: id, cantidad: b.cantidad, tipo: 'ajuste', referencia: `Salida: ${motivo}`, usuarioId: u.id });
+      // Lo dañado, vencido o regalado es merma (aparte de los faltantes del conteo)
+      await moverStock(db, { productoId: id, cantidad: b.cantidad, tipo: 'merma', referencia: `Salida: ${motivo}`, usuarioId: u.id });
     } else {
       if (b.costoUnitario == null) throw badRequest('Escribe cuánto costó cada unidad');
       await registrarCompra(u.id, {
         proveedorId: b.proveedorId ?? null,
         factura: b.factura ?? null,
         moneda: b.moneda ?? p.moneda,
-        items: [{ productoId: id, cantidad: b.cantidad, costoUnitario: b.costoUnitario, precioVenta: b.precioVenta ?? null }],
+        items: [{ productoId: id, cantidad: b.cantidad, costoUnitario: b.costoUnitario, precioVenta: b.precioVenta ?? null, vence: b.vence ?? null }],
         pago: b.pago ? { metodo: b.pago.metodo, turnoId: b.pago.turnoId ?? null } : null,
         nota: b.motivo?.trim() ? `Entrada rápida: ${b.motivo.trim()}` : 'Entrada rápida',
       });

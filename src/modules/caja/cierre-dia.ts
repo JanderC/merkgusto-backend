@@ -15,6 +15,7 @@ import type { Moneda } from '../../db/types.js';
 import { fechaLarga, horaCorta } from '../../lib/util.js';
 import { getConfig, getTasas } from '../configuracion/config.service.js';
 import { resumenTurnos, sobresPersonalizados } from './caja.service.js';
+import { CATEGORIA_DEVOLUCION } from './devoluciones.service.js';
 
 const r = (n: unknown) => redondear(Number(n ?? 0), MONEDA_REF);
 
@@ -193,11 +194,14 @@ export async function cierreDelDia(fecha: string) {
         .sort((a, b) => b.monto - a.monto),
     },
     personalizados,
-    gastos: movs.filter((m) => m.tipo === 'egreso').map(mov),
+    gastos: movs.filter((m) => m.tipo === 'egreso' && m.categoria !== CATEGORIA_DEVOLUCION).map(mov),
+    /** Dinero devuelto a clientes (sale de la caja, pero no es un gasto) */
+    devoluciones: movs.filter((m) => m.tipo === 'egreso' && m.categoria === CATEGORIA_DEVOLUCION).map(mov),
     ingresos: movs.filter((m) => m.tipo === 'ingreso').map(mov),
     fueraDeCaja: fuera.map(mov),
     totales: {
-      gastosRef: r(movs.filter((m) => m.tipo === 'egreso').reduce((s, m) => s + Number(m.montoRef), 0)),
+      gastosRef: r(movs.filter((m) => m.tipo === 'egreso' && m.categoria !== CATEGORIA_DEVOLUCION).reduce((s, m) => s + Number(m.montoRef), 0)),
+      devueltoRef: r(movs.filter((m) => m.tipo === 'egreso' && m.categoria === CATEGORIA_DEVOLUCION).reduce((s, m) => s + Number(m.montoRef), 0)),
       ingresosRef: r(movs.filter((m) => m.tipo === 'ingreso').reduce((s, m) => s + Number(m.montoRef), 0)),
       fueraDeCajaRef: r(fuera.filter((m) => m.tipo === 'egreso').reduce((s, m) => s + Number(m.montoRef), 0)),
       declaradoRef,
@@ -230,6 +234,7 @@ export async function textoCierreDia(fecha: string) {
     '',
     c.totales.gastosRef ? `💸 Gastos de caja: ${f(c.totales.gastosRef)}` : null,
     ...c.gastos.slice(0, 8).map((g) => `   – ${g.concepto} (${fmt(g.monto, g.moneda)})`),
+    c.totales.devueltoRef ? `↩️ Dinero devuelto a clientes: ${f(c.totales.devueltoRef)} (${c.devoluciones.length})` : null,
     c.totales.fueraDeCajaRef ? `🏦 Pagado por administración: ${f(c.totales.fueraDeCajaRef)}` : null,
     '',
     ...c.turnos.map((t) => `👤 #${t.numero} ${t.cajero} ${horaCorta(t.abiertoEn)}→${t.cerradoEn ? horaCorta(t.cerradoEn) : 'abierto'}: ${t.diferencia === null ? 'abierto' : !t.declaro ? '⚠️ sin declarar' : dif(t.diferencia, MONEDA_REF)}`),

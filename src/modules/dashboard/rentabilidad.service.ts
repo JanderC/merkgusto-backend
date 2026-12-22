@@ -5,12 +5,15 @@
  *  • Se va: el costo de los productos vendidos y los gastos (sin compras de mercancía, que es inventario,
  *    y sin las entregas a entrenadores, que son su dinero).
  *  • Utilidad = lo que entró − costo de lo vendido − gastos; y la utilidad de cada producto.
+ *  • Devoluciones: no son gasto. El dinero devuelto resta de lo que entró y de lo vendido del producto;
+ *    si volvió al estante también se quita su costo (si quedó como merma, el costo se pierde).
  * Fechas en hora de Venezuela.
  */
 import { sql } from 'kysely';
 import { db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { convertir, MONEDA_REF, redondear, type Tasas } from '../../lib/monedas.js';
+import { CATEGORIA_DEVOLUCION } from '../caja/devoluciones.service.js';
 import { CATEGORIA_ENTREGA_CLASES } from '../clases/clases-cobro.js';
 import { CATEGORIA_PAGO_ENTRENADOR } from '../entrenadores/adelantos.service.js';
 import { CATEGORIA_COMPRAS } from '../inventario/inventario.service.js';
@@ -22,7 +25,7 @@ const r = (n: number) => redondear(n, MONEDA_REF);
 
 export async function rentabilidad(desde: string, hasta: string) {
   const enRango = (col: string) => sql<boolean>`(${sql.ref(col)} at time zone 'America/Caracas')::date between ${desde}::date and ${hasta}::date`;
-  const [cobro, items, movs, tHoy] = await Promise.all([
+  const [cobro, items, movs, tHoy, devueltos] = await Promise.all([
     db
       .selectFrom('ventas as v')
       .select([sql<number>`coalesce(sum(v.pagado_ref - ${pzCobrado}), 0)`.as('gym'), sql<number>`count(*)::int`.as('ventas')])
@@ -45,6 +48,17 @@ export async function rentabilidad(desde: string, hasta: string) {
       .groupBy(['tipo', 'categoria'])
       .execute(),
     getTasas(),
+    // Lo devuelto en el periodo (fecha de la devolución), con el costo de cada producto
+    db
+      .selectFrom('devolucionItems as di')
+      .innerJoin('devoluciones as d', 'd.id', 'di.devolucionId')
+      .innerJoin('ventaItems as i', 'i.id', 'di.ventaItemId')
+      .innerJoin('ventas as v', 'v.id', 'i.ventaId')
+      .leftJoin('productos as p', 'p.id', 'di.productoId')
+      .select(['di.productoId', 'di.descripcion', 'di.cantidad', 'di.reingresa', 'i.subtotalRef', 'i.cantidad as vendidas', 'p.costo', 'p.moneda as monedaProducto', 'v.tasas'])
+      .where('v.estado', '=', 'pagada')
+      .where(enRango('d.creado_en'))
+      .execute(),
   ]);
 
   // Productos: vendido, costo y ganancia de cada uno
@@ -74,6 +88,14 @@ export async function rentabilidad(desde: string, hasta: string) {
       clasesPersonas += it.cantidad;
     }
   }
+  // Devoluciones: restan unidades y lo vendido; el costo solo si volvió al estante
+  for (const dv of devueltos) {
+    const x = productos.get(dv.productoId) ?? { nombre: dv.descripcion, cantidad: 0, vendido: 0, costo: 0 };
+    x.cantidad -= dv.cantidad;
+    x.vendido -= (Number(dv.subtotalRef) / Math.max(dv.vendidas, 1)) * dv.cantidad;
+    if (dv.reingresa) x.costo -= convertir(Number(dv.costo ?? 0) * dv.cantidad, (dv.monedaProducto ?? MONEDA_REF) as Moneda, MONEDA_REF, (dv.tasas as Tasas | null) ?? tHoy);
+    productos.set(dv.productoId, x);
+  }
   const listaProductos = [...productos.values()]
     .map((p) => {
       const ganancia = p.vendido - p.costo;
@@ -86,13 +108,14 @@ export async function rentabilidad(desde: string, hasta: string) {
   const esEntrega = (c: string) => c === CATEGORIA_ENTREGA_PZ || c === CATEGORIA_ENTREGA_CLASES || c === CATEGORIA_PAGO_ENTRENADOR;
   const otrosIngresos = movs.filter((m) => m.tipo === 'ingreso').reduce((s, m) => s + Number(m.monto), 0);
   const compras = movs.filter((m) => m.tipo === 'egreso' && m.categoria === CATEGORIA_COMPRAS).reduce((s, m) => s + Number(m.monto), 0);
+  const devuelto = movs.filter((m) => m.tipo === 'egreso' && m.categoria === CATEGORIA_DEVOLUCION).reduce((s, m) => s + Number(m.monto), 0);
   const gastosLista = movs
-    .filter((m) => m.tipo === 'egreso' && !esEntrega(m.categoria) && m.categoria !== CATEGORIA_COMPRAS)
+    .filter((m) => m.tipo === 'egreso' && !esEntrega(m.categoria) && m.categoria !== CATEGORIA_COMPRAS && m.categoria !== CATEGORIA_DEVOLUCION)
     .map((m) => ({ categoria: m.categoria, monto: r(Number(m.monto)) }))
     .sort((a, b) => b.monto - a.monto);
   const gastos = gastosLista.reduce((s, g) => s + g.monto, 0);
 
-  const entro = Number(cobro.gym) + otrosIngresos;
+  const entro = Number(cobro.gym) + otrosIngresos - devuelto;
   const utilidad = entro - costoProductos - gastos;
   return {
     desde,
@@ -107,6 +130,8 @@ export async function rentabilidad(desde: string, hasta: string) {
     gastosLista,
     /** Compras de mercancía: es inventario, no gasto (entra como costo cuando se vende) */
     comprasMercancia: r(compras),
+    /** Dinero devuelto a clientes (ya restado de lo que entró) */
+    devuelto: r(devuelto),
     utilidad: r(utilidad),
     margen: entro > 0 ? Math.round((utilidad / entro) * 100) : 0,
     planes: [...planes.entries()].map(([nombre, x]) => ({ nombre, cantidad: x.cantidad, monto: r(x.monto) })).sort((a, b) => b.monto - a.monto),

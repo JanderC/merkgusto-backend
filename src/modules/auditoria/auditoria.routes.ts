@@ -77,7 +77,9 @@ function describir(accion: string, d: Det, n: Nombres): string {
     case 'movimiento.anulado':
       return `Anuló un movimiento de caja (#${s(d.id)})${motivo}`;
     case 'devolucion.registrada':
-      return `Registró una devolución${d.numero ? ` del ticket #${s(d.numero)}` : ''}${motivo}`;
+      return `Devolvió dinero${d.numero ? ` del ticket #${s(d.numero)}` : ''}${d.monto !== undefined ? `: ${dinero(d.monto, d.moneda)}` : ''}${d.items ? ` (${s(d.items)})` : ''}${motivo}`;
+    case 'producto.costo_subio':
+      return `El proveedor subió el costo de ${s(d.producto)}: ${dinero(d.antes, d.moneda)} → ${dinero(d.ahora, d.moneda)} (+${s(d.pct)}%) · precio sugerido ${dinero(d.sugerido, d.moneda)}`;
     case 'devolucion.codigo_incorrecto':
       return 'Intentó una devolución con el código del supervisor incorrecto';
     case 'devolucion.consulta_ticket':

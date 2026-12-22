@@ -73,7 +73,7 @@ check((await call('PUT', `/productos/${prod.id}`, { stock: 50 }, D)).s === 400, 
 check((await call('POST', `/productos/${prod.id}/entrada`, { cantidad: 5, motivo: 'llegó mercancía' }, D)).s === 400, 'tampoco se suman unidades sin factura');
 check((await call('POST', `/productos/${prod.id}/entrada`, { cantidad: -99, motivo: 'de más' }, D)).s === 400, 'no saca más de lo que hay');
 const k2 = (await call('GET', `/inventario/movimientos?productoId=${prod.id}`, null, D)).j;
-check(k2[0].tipo === 'ajuste' && k2[0].cantidad === -1 && /Se rompió un envase/.test(k2[0].referencia) && (await stockDe(prod.id)).stock === 4, 'la salida queda en el kardex con su motivo', k2.slice(0, 2));
+check(k2[0].tipo === 'merma' && k2[0].cantidad === -1 && /Se rompió un envase/.test(k2[0].referencia) && (await stockDe(prod.id)).stock === 4, 'la salida queda en el kardex como merma con su motivo', k2.slice(0, 2));
 const fin = (await call('GET', `/finanzas/resumen?desde=${hoy}&hasta=${hoy}`, null, D)).j;
 check(fin.totales.comprasInventario >= 70000 && fin.totales.utilidad === Math.round((fin.totales.cobrado + fin.totales.otrosIngresos - (fin.totales.egresos - fin.totales.comprasInventario) - fin.totales.costoVendido) * 100) / 100, 'finanzas: la compra de mercancía no se resta dos veces de la utilidad', fin.totales);
 

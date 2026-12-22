@@ -27,6 +27,8 @@ export const ACCIONES_AVISO = [
   'membresia.dias_corridos',
   'membresia.cortesia',
   'movimiento.anulado',
+  'devolucion.registrada',
+  'producto.costo_subio',
   'compra.pago',
   'compra.anulada',
   'cuenta_pagar.creada',
@@ -124,6 +126,18 @@ function texto(f: Fila, quien?: string) {
       return { titulo: `Se anuló la cuenta por pagar a ${s(d.acreedor)}`, detalle: '', motivo };
     case 'movimiento.anulado':
       return { titulo: `Se anuló un movimiento de caja (#${s(d.id)})`, detalle: '', motivo };
+    case 'producto.costo_subio':
+      return {
+        titulo: `Subió el costo de ${s(d.producto)}: ${dinero(d.antes, d.moneda)} → ${dinero(d.ahora, d.moneda)} (+${s(d.pct)}%)`,
+        detalle: `Se vende a ${dinero(d.precio, d.moneda)} · para mantener el margen: ${dinero(d.sugerido, d.moneda)}`,
+        motivo: null,
+      };
+    case 'devolucion.registrada':
+      return {
+        titulo: `Dinero devuelto${d.numero ? ` · ticket #${s(d.numero)}` : ''}${d.monto !== undefined ? `: ${dinero(d.monto, d.moneda)}` : ''}`,
+        detalle: [s(d.items), d.metodo ? `por ${s(d.metodo)}` : '', Number(d.merma) > 0 ? `${s(d.merma)} dañado(s) a merma` : '', d.sinCaja ? 'salió de administración' : ''].filter(Boolean).join(' · '),
+        motivo,
+      };
     default:
       return { titulo: f.accion, detalle: '', motivo };
   }

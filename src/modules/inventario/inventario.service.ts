@@ -34,6 +34,18 @@ export interface LineaCompra {
   costoUnitario: number;
   /** Precio de venta en la moneda del producto. Obligatorio si el producto es nuevo. */
   precioVenta?: number | null;
+  /** Fecha de vencimiento del lote (opcional) */
+  vence?: string | null;
+}
+
+/** Subió el costo más de esto (%): se avisa y se sugiere precio */
+export const UMBRAL_COSTO = 3;
+/** Precio sugerido que conserva el margen que tenía (redondeado a un valor cómodo) */
+export function precioSugerido(costoNuevo: number, costoAntes: number, precioAntes: number, moneda: Moneda) {
+  const margen = precioAntes > 0 && costoAntes > 0 && precioAntes > costoAntes ? (precioAntes - costoAntes) / precioAntes : 0.3;
+  const bruto = costoNuevo / (1 - margen);
+  const paso = moneda === 'COP' ? (bruto >= 10_000 ? 500 : 100) : moneda === 'VES' ? 1 : 0.05;
+  return redondear(Math.ceil(bruto / paso) * paso, moneda);
 }
 
 const normal = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
@@ -132,6 +144,8 @@ export async function registrarCompra(
     const ref = `Compra #${compra.id}${proveedor ? ` · ${proveedor.nombre}` : ''}${factura ? ` · fact. ${factura}` : ''}`;
     const creados: string[] = [];
     const productos: Array<{ id: number; nombre: string; nuevo: boolean }> = [];
+    /** Productos a los que el proveedor les subió el costo */
+    const subieron: Array<{ productoId: number; nombre: string; antes: number; ahora: number; pct: number; moneda: Moneda; precio: number; sugerido: number; antesTexto: string; ahoraTexto: string; precioTexto: string; sugeridoTexto: string }> = [];
 
     for (const it of input.items) {
       let productoId = it.productoId ?? 0;
@@ -164,6 +178,36 @@ export async function registrarCompra(
       const promedio = previo > 0 && Number(p.costo) > 0 ? (previo * Number(p.costo) + it.cantidad * costoNuevo) / (previo + it.cantidad) : costoNuevo;
       const precioAntes = Number(p.precio);
       const precio = it.precioVenta != null && it.precioVenta > 0 ? redondear(it.precioVenta, p.moneda) : precioAntes;
+      // ¿Subió el costo? Se compara con el último costo de compra (o el promedio si nunca hubo factura)
+      if (!it.nuevo) {
+        const ultima = await trx
+          .selectFrom('compraItems as ci')
+          .innerJoin('compras as c', 'c.id', 'ci.compraId')
+          .select('ci.costoConvertido')
+          .where('ci.productoId', '=', p.id)
+          .where('c.estado', '!=', 'anulada')
+          .where('ci.costoConvertido', 'is not', null)
+          .orderBy('ci.id', 'desc')
+          .executeTakeFirst();
+        const antes = Number(ultima?.costoConvertido ?? p.costo);
+        if (antes > 0 && costoNuevo > antes * (1 + UMBRAL_COSTO / 100)) {
+          const sug = precioSugerido(costoNuevo, antes, precioAntes, p.moneda);
+          subieron.push({
+            productoId: p.id,
+            nombre: p.nombre,
+            antes: r2(antes),
+            ahora: r2(costoNuevo),
+            pct: Math.round(((costoNuevo - antes) / antes) * 1000) / 10,
+            moneda: p.moneda,
+            precio,
+            sugerido: sug,
+            antesTexto: fmt(antes, p.moneda),
+            ahoraTexto: fmt(costoNuevo, p.moneda),
+            precioTexto: fmt(precio, p.moneda),
+            sugeridoTexto: fmt(sug, p.moneda),
+          });
+        }
+      }
       if (precio > 0 && precio < redondear(costoNuevo, p.moneda)) {
         throw badRequest(`«${p.nombre}» se vendería a ${fmt(precio, p.moneda)} y cuesta ${fmt(costoNuevo, p.moneda)}: el precio de venta queda por debajo del costo`);
       }
@@ -181,6 +225,7 @@ export async function registrarCompra(
           precioVenta: precio,
           precioAnterior: it.nuevo ? null : precioAntes,
           productoNuevo: !!it.nuevo,
+          vence: it.vence ?? null,
         })
         .execute();
       await moverStock(trx, { productoId: p.id, cantidad: it.cantidad, tipo: 'compra', referencia: ref, usuarioId });
@@ -195,7 +240,13 @@ export async function registrarCompra(
       .insertInto('auditoria')
       .values({ usuarioId, accion: 'compra.registrada', detalle: JSON.stringify({ compraId: compra.id, factura, total, moneda: input.moneda, pagado, items: input.items.length, creados, tasa: { dolar: t.usdCop, bs: t.vesCop } }) })
       .execute();
-    return { id: compra.id, total, totalTexto: fmt(total, input.moneda), saldo, saldoTexto: fmt(saldo, input.moneda), creados, productos };
+    for (const s of subieron) {
+      await trx
+        .insertInto('auditoria')
+        .values({ usuarioId, accion: 'producto.costo_subio', detalle: JSON.stringify({ productoId: s.productoId, producto: s.nombre, antes: s.antes, ahora: s.ahora, pct: s.pct, moneda: s.moneda, precio: s.precio, sugerido: s.sugerido, compraId: compra.id }) })
+        .execute();
+    }
+    return { id: compra.id, total, totalTexto: fmt(total, input.moneda), saldo, saldoTexto: fmt(saldo, input.moneda), creados, productos, subieron };
   });
 }
 

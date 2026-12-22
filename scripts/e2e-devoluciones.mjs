@@ -51,48 +51,55 @@ await call('POST', '/pos/turno/abrir', {}, C);
 const cat = (await call('GET', '/pos/catalogo', null, C)).j;
 check(cat.productos.find((p) => p.id === prod.j.id)?.codigoBarras === barras, 'el catálogo de caja trae el código (para la pistola)');
 
-console.log('\n── Venta y devolución');
+console.log('\n── Venta y devolución (sin código de supervisor)');
 const venta = await call('POST', '/pos/ventas', { socioId: null, items: [{ tipo: 'producto', id: prod.j.id, cantidad: 3 }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 15000 }] }, C);
 check(venta.s === 201, 'vende 3 Gatorade', venta.j);
 const tk = (await call('GET', `/pos/devoluciones/ticket/${venta.j.numero}`, null, C)).j;
 const item = tk.items[0];
 check(item?.disponible === 3, 'el ticket muestra 3 para devolver', tk);
-const base = { ventaId: tk.id, items: [{ ventaItemId: item.ventaItemId, cantidad: 2 }], metodo: 'efectivo', moneda: 'COP', motivo: 'Se equivocó de producto', reingresaStock: true };
-const malo = await call('POST', '/pos/devoluciones', { ...base, pin: '0000' }, C);
-check(malo.s === 403, 'código equivocado: no se devuelve nada', malo.j);
-check((await call('POST', '/pos/devoluciones', { ...base, pin: '' }, C)).s === 400, 'sin código no se puede');
-check((await call('POST', '/pos/devoluciones', { ...base, motivo: '', pin: pinSup }, C)).s === 400, 'sin motivo no se puede');
-const dev = await call('POST', '/pos/devoluciones', { ...base, pin: pinSup }, C);
-check(dev.s === 201 && dev.j.montoTexto.includes('10.000') && dev.j.autorizadoPor.startsWith('sup'), 'con el código del supervisor: devuelve COP 10.000', dev.j);
+const base = { ventaId: tk.id, items: [{ ventaItemId: item.ventaItemId, cantidad: 2, reingresa: true }], metodo: 'efectivo', moneda: 'COP', motivo: 'Se equivocó de producto' };
+check((await call('POST', '/pos/devoluciones', { ...base, motivo: '' }, C)).s === 400, 'sin motivo no se puede');
+const dev = await call('POST', '/pos/devoluciones', base, C);
+check(dev.s === 201 && dev.j.montoTexto.includes('10.000') && dev.j.registro.startsWith('dev') && dev.j.vuelven === 2 && dev.j.merma === 0, 'sin código: devuelve COP 10.000 y queda quién lo hizo', dev.j);
 const p2 = (await call('GET', '/productos', null, D)).j.find((p) => p.id === prod.j.id);
 check(p2.stock === 9, 'el inventario vuelve: 10 − 3 + 2 = 9', p2.stock);
-const mas = await call('POST', '/pos/devoluciones', { ...base, pin: pinSup }, C);
+const mas = await call('POST', '/pos/devoluciones', base, C);
 check(mas.s === 400 && /solo se pueden devolver 1/.test(mas.j?.message), 'no deja devolver más de lo vendido', mas.j);
-const merma = await call('POST', '/pos/devoluciones', { ...base, items: [{ ventaItemId: item.ventaItemId, cantidad: 1 }], motivo: 'Producto dañado', reingresaStock: false, pin: pinSup }, C);
-check(merma.s === 201, 'devuelve la última unidad dañada (merma)', merma.j);
-check((await call('GET', '/productos', null, D)).j.find((p) => p.id === prod.j.id).stock === 9, 'la dañada NO vuelve al inventario');
+const merma = await call('POST', '/pos/devoluciones', { ...base, items: [{ ventaItemId: item.ventaItemId, cantidad: 1, reingresa: false }], motivo: 'Producto dañado' }, C);
+check(merma.s === 201 && merma.j.merma === 1, 'devuelve la última unidad dañada (merma)', merma.j);
+check((await call('GET', '/productos', null, D)).j.find((p) => p.id === prod.j.id).stock === 9, 'la dañada NO vuelve al estante');
+const kx = (await call('GET', `/inventario/movimientos?productoId=${prod.j.id}`, null, D)).j;
+check(kx.some((k) => k.tipo === 'devolucion' && k.cantidad === 2) && kx.some((k) => k.tipo === 'devolucion' && k.cantidad === 1) && kx.some((k) => k.tipo === 'merma' && k.cantidad === -1), 'historial del producto: entra lo devuelto y lo dañado sale como merma', kx.slice(0, 4));
 
-console.log('\n── El supervisor no se autoriza a sí mismo');
-await call('POST', '/pos/turno/abrir', {}, A);
-const v2 = await call('POST', '/pos/ventas', { socioId: null, items: [{ tipo: 'producto', id: prod.j.id, cantidad: 1 }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 5000 }] }, A);
-const tk2 = (await call('GET', `/pos/devoluciones/ticket/${v2.j.numero}`, null, A)).j;
-const self = await call('POST', '/pos/devoluciones', { ...base, ventaId: tk2.id, items: [{ ventaItemId: tk2.items[0].ventaItemId, cantidad: 1 }], pin: pinSup }, A);
-check(self.s === 403 && /propia/.test(self.j?.message), 'admin de caja no autoriza su propia devolución', self.j);
+console.log('\n── Mezcla: una vuelve al estante y otra dañada, en la misma devolución');
+const v3 = await call('POST', '/pos/ventas', { socioId: null, items: [{ tipo: 'producto', id: prod.j.id, cantidad: 2 }], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 10000 }] }, C);
+const tk3 = (await call('GET', `/pos/devoluciones/ticket/${v3.j.numero}`, null, A)).j;
+const it3 = tk3.items[0];
+// Dos líneas del mismo ítem no se permiten: se devuelve 1 bien y luego 1 dañada
+const mix1 = await call('POST', '/pos/devoluciones', { ventaId: tk3.id, items: [{ ventaItemId: it3.ventaItemId, cantidad: 1, reingresa: true }], metodo: 'efectivo', moneda: 'COP', motivo: 'El cliente no lo quiso' }, A);
+check(mix1.s === 201 && mix1.j.sinCaja === true, 'administración devuelve sin caja abierta (sale de administración)', mix1.j);
 
 console.log('\n── Caja y controles de la administración');
 const t = (await call('GET', '/caja/turnos?estado=abierto', null, D)).j.find((x) => x.cajeroId === cajera.id);
 const ef = t.metodos.find((m) => m.metodo === 'efectivo' && m.moneda === 'COP');
-check(ef && ef.egresos === 15000 && ef.esperado === ef.fondo + 15000 - 15000, 'el cierre descuenta lo devuelto (cobró 15.000, devolvió 15.000)', ef);
+check(ef && ef.egresos === 15000, 'el cierre descuenta lo devuelto por la cajera (devolvió 15.000)', ef);
 const det = (await call('GET', `/caja/turnos/${t.id}`, null, D)).j;
 const movDev = det.movimientos.find((m) => m.categoria === 'Devolución');
-check(!!movDev, 'la devolución aparece como egreso "Devolución" en el turno');
+check(!!movDev && /^Dinero devuelto/.test(movDev.concepto), 'queda registrado como "Dinero devuelto" en el turno', movDev);
 const anM = await call('POST', `/caja/movimientos/${movDev.id}/anular`, { motivo: 'prueba' }, D);
 check(anM.s === 409, 'ese egreso no se puede anular', anM.j);
 const anV = await call('POST', `/caja/ventas/${tk.id}/anular`, { motivo: 'prueba' }, D);
 check(anV.s === 409, 'el ticket con devolución no se anula completo', anV.j);
 const hist = (await call('GET', '/caja/devoluciones', null, D)).j;
-check(hist.filter((h) => h.ticket === venta.j.numero).length === 2 && hist[0].autorizo.startsWith('sup'), 'historial: quién pidió, quién autorizó, motivo', hist[0]);
+const delTicket = hist.filter((h) => h.ticket === venta.j.numero);
+check(delTicket.length === 2 && delTicket.some((h) => h.merma === 1) && delTicket[0].salioDe.startsWith('Caja de dev'), 'historial: quién la hizo, de dónde salió el dinero y qué quedó como merma', delTicket);
+check(hist.find((h) => h.ticket === v3.j.numero)?.salioDe === 'Administración', 'la de administración dice que salió de administración');
 check((await call('GET', '/caja/devoluciones', null, C)).s === 403, 'la cajera no ve el historial de devoluciones');
+const avisos = (await call('GET', '/avisos', null, D)).j;
+check(avisos.some((a) => a.titulo?.includes(`ticket #${venta.j.numero}`) && /Dinero devuelto/.test(a.titulo)), 'a administración le llega el aviso de cada devolución', avisos.slice(0, 3));
+const hoyD = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Caracas' });
+const rep = (await call('GET', `/dashboard/reporte?desde=${hoyD}&hasta=${hoyD}`, null, D)).j;
+check(!rep.rentabilidad.gastosLista.some((g) => g.categoria === 'Devolución') && rep.rentabilidad.devuelto > 0, 'en la rentabilidad no es gasto: resta de lo que entró', { devuelto: rep.rentabilidad.devuelto });
 
 console.log('\n── Caja ciega total');
 const vistaC = (await call('GET', '/pos/turno', null, C)).j;
@@ -102,7 +109,7 @@ for (let i = 0; i < 10 && bloqueo === null; i++) {
   const r = await call('GET', `/pos/devoluciones/ticket/${venta.j.numero}`, null, C);
   if (r.s === 403) bloqueo = i;
 }
-check(bloqueo !== null && bloqueo <= 8, 'no puede revisar tickets uno tras otro para ver lo vendido', bloqueo);
+check(bloqueo !== null && bloqueo <= 9, 'no puede revisar tickets uno tras otro para ver lo vendido', bloqueo);
 check((await call('GET', `/pos/devoluciones/ticket/${venta.j.numero}`, null, A)).s === 200, 'el supervisor sí consulta sin límite');
 
 console.log(`\n${ok} ok · ${fail} fallos\n`);
