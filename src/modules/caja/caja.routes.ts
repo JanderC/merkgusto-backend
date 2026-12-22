@@ -17,6 +17,9 @@ import { abrirTurno, anularMovimiento, anularVenta, cerrarTurno, registrarMovimi
 import { listarDevoluciones, registrarDevolucion, ticketParaDevolucion } from './devoluciones.service.js';
 import { cajaEnVivo } from './caja-vivo.js';
 import { excelCierres, excelMovimientos } from './exportar.js';
+import { cierreDelDia, textoCierreDia } from './cierre-dia.js';
+import { enviarUnaVez } from '../whatsapp/reportes.service.js';
+import { whatsapp } from '../whatsapp/whatsapp.service.js';
 
 const moneda = z.enum(['USD', 'VES', 'COP']);
 
@@ -293,6 +296,28 @@ cajaDuenoRouter.get(
   ah(async (req, res) => {
     const q = parse(z.object({ desde: fecha, hasta: fecha, cajeroId: z.string().uuid().optional(), estado: z.enum(['abierto', 'cerrado', 'revisado']).optional() }), req.query);
     res.json(await resumenTurnos(q));
+  }),
+);
+
+/** Cierre del día en una sola hoja: todos los turnos juntos, por método, con lo que sobró o faltó. */
+cajaDuenoRouter.get(
+  '/dia',
+  ah(async (req, res) => {
+    const q = parse(z.object({ fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }), req.query);
+    res.json(await cierreDelDia(q.fecha));
+  }),
+);
+
+/** Enviar la hoja del día al WhatsApp del dueño. */
+cajaDuenoRouter.post(
+  '/dia/whatsapp',
+  ah(async (req, res) => {
+    const b = parse(z.object({ fecha: z.string().regex(/^\d{4}-\d{2}-\d{2}$/) }), req.body);
+    const cfg = await getConfig('whatsapp');
+    if (!cfg.numeroDueno) throw badRequest('Configura el número de WhatsApp del dueño en Panel › WhatsApp');
+    if (!whatsapp.conectado) throw badRequest('WhatsApp está desconectado: conéctalo en Panel › WhatsApp');
+    await enviarUnaVez('cierre_dia', b.fecha, cfg.numeroDueno, await textoCierreDia(b.fecha), true);
+    res.json({ ok: true });
   }),
 );
 
