@@ -19,13 +19,13 @@ import { z } from 'zod';
 import { db } from '../../db/index.js';
 import { fmt as fmtM } from '../../lib/monedas.js';
 import { ah, badRequest, conflict, forbidden, notFound, parse } from '../../lib/http.js';
-import { hoy, sumarDias } from '../../lib/util.js';
+import { diasEntre, hoy, sumarDias } from '../../lib/util.js';
 import { entrenadorActual, tokenEntrenador } from '../../middleware/auth.js';
 import { baseClases, cargarClase, claseSchema, coberturas, diaLocal, inicioDe, inscribirEnClase, limpiarCar, pasarAClase } from '../clases/clases.routes.js';
 import { describirDuracion, vigenciaDesdeFilas } from '../membresias/membresias.service.js';
 import { adelantosPendientes } from '../entrenadores/adelantos.service.js';
 import { listarAvisos } from '../avisos/avisos.service.js';
-import { porLiquidar, semanaDelPeriodo, tableroPersonalizados, type FilaPersonalizado } from '../personalizados/personalizados.service.js';
+import { porLiquidar, tableroPersonalizados, type FilaPersonalizado } from '../personalizados/personalizados.service.js';
 import { getTasas } from '../tasas/tasas.service.js';
 import { crearRutina, diasSchema, editarRutina, entrenos, generarEnlace, mediciones, medicionSchema, rutinas, rutinaSchema, socioExiste } from '../socios/progreso.service.js';
 
@@ -120,12 +120,30 @@ function filaVacia() {
   };
 }
 
+/** "Semana N de M" dentro del plan pagado (desde → hasta) que cubre hoy. */
+function semanaDelPeriodo(desde: string | null, hasta: string | null, h = hoy()): { semana: number; de: number } | null {
+  if (!desde || !hasta || desde > h || hasta < h) return null;
+  const de = Math.max(1, Math.round((diasEntre(desde, hasta) + 1) / 7));
+  return { semana: Math.min(de, Math.floor(diasEntre(desde, h) / 7) + 1), de };
+}
+
 type Alerta = { tipo: 'vence' | 'vencido' | 'ausente' | 'sin_rutina' | 'medir' | 'personalizado'; texto: string };
 
-/** Lo que el entrenador ve del personalizado de su cliente. */
+/** Lo que el entrenador ve del personalizado de su cliente: si pagó o no (sin fechas). */
 function resumenPz(f: FilaPersonalizado | undefined) {
   if (!f) return null;
-  return { estado: f.estado, texto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, semana: f.semana, deudaTexto: f.deudaTexto, ultimoPago: f.ultimoPago ? { fecha: f.ultimoPago.fecha, duracion: f.ultimoPago.duracion, precioTexto: f.ultimoPago.precioTexto, tipoDuracion: f.ultimoPago.tipoDuracion, inicio: f.ultimoPago.inicio, fin: f.ultimoPago.fin } : null };
+  // Asignado pero nunca ha pagado: no se muestra como personalizado
+  if (f.estado === 'sin_pago' && !f.ultimoPago) return null;
+  return {
+    estado: f.estado,
+    texto: f.estadoTexto,
+    deudaTexto: f.deudaTexto,
+    /** Pagados que todavía no ha cobrado */
+    pagados: f.pendientes.length,
+    pagoEl: f.pendientes[0]?.fecha ?? null,
+    pendienteTexto: f.pendienteTexto,
+    ultimoPago: f.ultimoPago ? { fecha: f.ultimoPago.fecha } : null,
+  };
 }
 function alertasDe(r: ReturnType<typeof filaVacia>): Alerta[] {
   const a: Alerta[] = [];
@@ -138,7 +156,7 @@ function alertasDe(r: ReturnType<typeof filaVacia>): Alerta[] {
 }
 
 async function misClientes(entrenadorId: string) {
-  const pz = await tableroPersonalizados({ entrenadorId, diasVencidos: 365 });
+  const pz = await tableroPersonalizados({ entrenadorId });
   const socios = await db
     .selectFrom('socios')
     .select(['id', 'codigo', 'nombre', 'apellido', 'telefono', 'activo', sql<boolean>`foto is not null`.as('tieneFoto'), sql<boolean>`clave_hash is not null`.as('privado'), 'appUltimoAcceso'])
@@ -149,9 +167,9 @@ async function misClientes(entrenadorId: string) {
   const r = await resumenClientes(socios.map((s) => s.id));
   return socios.map((s) => {
     const x = r.get(s.id) ?? filaVacia();
-    const personalizado = resumenPz(pz.find((f) => f.socioId === s.id && f.estado !== 'sin_pago'));
+    const personalizado = resumenPz(pz.find((f) => f.socioId === s.id));
     const alertas = alertasDe(x);
-    if (personalizado && ['vencido', 'debe', 'vence'].includes(personalizado.estado)) alertas.unshift({ tipo: 'personalizado', texto: `Personalizado: ${personalizado.texto.toLowerCase()}` });
+    if (personalizado && personalizado.estado !== 'pagado') alertas.unshift({ tipo: 'personalizado', texto: `Personalizado: ${personalizado.texto.toLowerCase()}` });
     return { ...s, ...x, personalizado, alertas };
   });
 }
@@ -206,11 +224,9 @@ coachRouter.get(
         entrenaronSemana: clientes.filter((c) => c.entrenosSemana > 0).length,
       },
       personalizados: {
-        alDia: clientes.filter((c) => c.personalizado && ['al_dia', 'por_empezar'].includes(c.personalizado.estado)).length,
-        vencen: clientes.filter((c) => c.personalizado?.estado === 'vence').length,
-        vencidos: clientes.filter((c) => c.personalizado?.estado === 'vencido').length,
+        pagados: clientes.filter((c) => c.personalizado?.estado === 'pagado').length,
         deben: clientes.filter((c) => c.personalizado?.estado === 'debe').length,
-        sinPago: clientes.filter((c) => !c.personalizado).length,
+        sinPago: clientes.filter((c) => !c.personalizado || c.personalizado.estado === 'sin_pago').length,
       },
       alertas: conAlerta.map((c) => ({ id: c.id, nombre: `${c.nombre} ${c.apellido}`.trim(), tieneFoto: c.tieneFoto, alertas: c.alertas.filter((a) => a.tipo !== 'medir') })),
     });
@@ -239,14 +255,17 @@ coachRouter.get(
   ah(async (req, res) => {
     const yo = entrenadorActual(req);
     const [filas, e, tasas] = await Promise.all([
-      tableroPersonalizados({ entrenadorId: yo.id, diasVencidos: 365 }),
+      tableroPersonalizados({ entrenadorId: yo.id }),
       db.selectFrom('entrenadores').select(['pagoMoneda', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision']).where('id', '=', yo.id).executeTakeFirstOrThrow(),
       getTasas(),
     ]);
     const liq = (await porLiquidar(db, [yo.id], hoy(), () => e.pagoMoneda, tasas)).get(yo.id)!;
     const llevado = (await adelantosPendientes(db, [yo.id], () => e.pagoMoneda, tasas)).get(yo.id)!;
     res.json({
-      filas: filas.map((f) => ({ socioId: f.socioId, nombre: f.nombre, telefono: f.telefono, tieneFoto: f.tieneFoto, ...resumenPz(f)! })),
+      filas: filas
+        .map((f) => ({ f, r: resumenPz(f) }))
+        .filter((x) => x.r)
+        .map(({ f, r }) => ({ socioId: f.socioId, nombre: f.nombre, telefono: f.telefono, tieneFoto: f.tieneFoto, ...r! })),
       tarifa: {
         mensual: e.personalizadoPrecio !== null && Number(e.personalizadoPrecio) > 0 ? fmtM(Number(e.personalizadoPrecio), e.personalizadoMoneda) : null,
         semanal: e.personalizadoSemanal !== null && Number(e.personalizadoSemanal) > 0 ? fmtM(Number(e.personalizadoSemanal), e.personalizadoMoneda) : null,
@@ -349,7 +368,7 @@ coachRouter.get(
       mio: s.mio,
       app: { privado: !!s.claveHash, ultimoAcceso: s.appUltimoAcceso, enlace: !!s.portalTokenHash },
       ...r,
-      personalizado: resumenPz((await tableroPersonalizados({ entrenadorId: yo.id, socioId: s.id, diasVencidos: 365 })).find((f) => f.estado !== 'sin_pago')),
+      personalizado: resumenPz((await tableroPersonalizados({ entrenadorId: yo.id, socioId: s.id })).find((f) => f.entrenadorId === yo.id)),
       alertas: alertasDe(r),
       mediciones: med,
       rutinas: rut,

@@ -12,17 +12,17 @@ import { convertir, fmt, MONEDA_REF, redondear } from '../../lib/monedas.js';
 import { hoy } from '../../lib/util.js';
 import { gestionCaja, usuarioActual } from '../../middleware/auth.js';
 import { getTasas } from '../tasas/tasas.service.js';
-import { cambiarEntrenadorPersonalizado, corregirCobroPersonalizado, editarFechasPersonalizado, personalizadoSinCobro, personalizadosDeSocio, porLiquidar, tableroPersonalizados } from './personalizados.service.js';
+import { cambiarEntrenadorPersonalizado, corregirCobroPersonalizado, personalizadoSinCobro, personalizadosDeSocio, porLiquidar, quitarSinCobro, tableroPersonalizados } from './personalizados.service.js';
 
 export const personalizadosRouter = Router();
 
 personalizadosRouter.get(
   '/',
   ah(async (req, res) => {
-    const q = parse(z.object({ entrenadorId: z.string().uuid().optional(), dias: z.coerce.number().int().min(0).max(365).default(60) }), req.query);
+    const q = parse(z.object({ entrenadorId: z.string().uuid().optional() }), req.query);
     const gestion = usuarioActual(req).rol !== 'cajero';
     const [filas, entrenadores] = await Promise.all([
-      tableroPersonalizados({ entrenadorId: q.entrenadorId, diasVencidos: q.dias }),
+      tableroPersonalizados({ entrenadorId: q.entrenadorId }),
       db
         .selectFrom('entrenadores')
         .select(['id', 'nombre', 'apellido', 'especialidad', 'pagoMoneda', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision', sql<boolean>`foto is not null`.as('tieneFoto')])
@@ -68,26 +68,22 @@ personalizadosRouter.get(
           nombre: `${e.nombre} ${e.apellido}`.trim(),
           especialidad: e.especialidad,
           tieneFoto: e.tieneFoto,
-          tarifaTexto: e.personalizadoPrecio !== null && Number(e.personalizadoPrecio) > 0 ? `${fmt(Number(e.personalizadoPrecio), e.personalizadoMoneda)} al mes` : null,
-          semanalTexto: e.personalizadoSemanal !== null && Number(e.personalizadoSemanal) > 0 ? `${fmt(Number(e.personalizadoSemanal), e.personalizadoMoneda)} a la semana` : null,
+          tarifaTexto: e.personalizadoPrecio !== null && Number(e.personalizadoPrecio) > 0 ? fmt(Number(e.personalizadoPrecio), e.personalizadoMoneda) : null,
+          semanalTexto: e.personalizadoSemanal !== null && Number(e.personalizadoSemanal) > 0 ? fmt(Number(e.personalizadoSemanal), e.personalizadoMoneda) : null,
           comision: Number(e.personalizadoComision),
           clientes: mias.filter((f) => f.estado !== 'sin_pago').length,
-          alDia: cuenta('al_dia') + cuenta('por_empezar'),
-          vencen: cuenta('vence'),
-          vencidos: cuenta('vencido'),
+          pagados: cuenta('pagado'),
           deben: cuenta('debe'),
           sinPago: cuenta('sin_pago'),
           ...(dinero?.get(e.id) ?? {}),
         };
       })
       .filter((e) => !q.entrenadorId || e.id === q.entrenadorId)
-      .filter((e) => e.tarifaTexto || e.clientes);
+      .filter((e) => e.tarifaTexto || e.semanalTexto || e.clientes);
 
     res.json({ filas, entrenadores: resumen, totales });
   }),
 );
-
-const fechaISO = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha inválida');
 
 /** Registrar un personalizado sin cobro (solo dueño y administración). No suma a caja. */
 personalizadosRouter.post(
@@ -95,7 +91,7 @@ personalizadosRouter.post(
   gestionCaja,
   ah(async (req, res) => {
     const b = parse(
-      z.object({ socioId: z.string().uuid(), entrenadorId: z.string().uuid(), fechaInicio: fechaISO, fechaFin: fechaISO, motivo: z.string().trim().min(3, 'Escribe el motivo').max(200) }),
+      z.object({ socioId: z.string().uuid(), entrenadorId: z.string().uuid(), motivo: z.string().trim().min(3, 'Escribe el motivo').max(200) }),
       req.body,
     );
     const u = usuarioActual(req);
@@ -105,23 +101,20 @@ personalizadosRouter.post(
   }),
 );
 
-/** Corregir las fechas de un personalizado (solo dueño y administración). No suma a caja. */
-personalizadosRouter.put(
-  '/:id',
+/** Quitar un personalizado registrado sin cobro (se puso por error). Solo dueño y administración. */
+personalizadosRouter.post(
+  '/:id/quitar',
   gestionCaja,
   ah(async (req, res) => {
     const id = z.coerce.number().int().positive().parse(req.params.id);
-    const b = parse(z.object({ fechaInicio: fechaISO, fechaFin: fechaISO, motivo: z.string().trim().min(3, 'Escribe el motivo del cambio').max(200) }), req.body);
-    const r = await editarFechasPersonalizado(id, b.fechaInicio, b.fechaFin);
-    await db
-      .insertInto('auditoria')
-      .values({ usuarioId: usuarioActual(req).id, accion: 'personalizado.editado', detalle: JSON.stringify({ personalizadoId: id, antes: r.antes, despues: { fechaInicio: b.fechaInicio, fechaFin: b.fechaFin }, motivo: b.motivo }) })
-      .execute();
+    const b = parse(z.object({ motivo: z.string().trim().min(3, 'Escribe el motivo').max(200) }), req.body);
+    const r = await quitarSinCobro(id);
+    await db.insertInto('auditoria').values({ usuarioId: usuarioActual(req).id, accion: 'personalizado.quitado', detalle: JSON.stringify({ personalizadoId: id, ...r, motivo: b.motivo }) }).execute();
     res.json({ ok: true });
   }),
 );
 
-/** Corregir lo que se cobró (ej. marcaron "mes" y pagaron la semana): ajusta el ticket, el cierre y lo del entrenador. */
+/** Corregir lo que se cobró (marcaron el precio que no era): ajusta el ticket, lo apartado y lo del entrenador. */
 personalizadosRouter.put(
   '/:id/cobro',
   gestionCaja,
@@ -129,16 +122,12 @@ personalizadosRouter.put(
     const id = z.coerce.number().int().positive().parse(req.params.id);
     const b = parse(
       z.object({
-        periodo: z.enum(['semanas', 'meses']),
-        cantidad: z.number().int().min(1).max(24),
         precio: z.number().positive().max(1e10),
-        fechaInicio: fechaISO,
-        fechaFin: fechaISO,
         motivo: z.string().trim().min(3, 'Escribe el motivo del cambio').max(200),
       }),
       req.body,
     );
-    res.json(await corregirCobroPersonalizado({ id, ...b, usuarioId: usuarioActual(req).id }));
+    res.json(await corregirCobroPersonalizado({ id, precio: b.precio, motivo: b.motivo, usuarioId: usuarioActual(req).id }));
   }),
 );
 

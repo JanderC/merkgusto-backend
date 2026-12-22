@@ -128,6 +128,8 @@ export interface TurnosTable {
   notaDueno: string | null;
   revisadoPor: string | null;
   revisadoEn: TimestampNull;
+  /** El dinero de personalizados se aparta (sobre del entrenador) y no entra a su cuadre */
+  pzAparte: Generated<boolean>;
 }
 
 export interface TurnoDeclaracionesTable {

@@ -57,10 +57,11 @@ const efeDe = async (n) => {
   return t.metodos.find((m) => m.metodo === 'efectivo' && m.moneda === 'COP');
 };
 const efA = await efeDe('Ana');
-check(efA.esperado === efA.fondo + 25000 - 10000, 'el gasto de 10.000 resta del efectivo esperado de Ana', efA);
+check(efA.personalizados === 25000 && efA.esperado === efA.fondo - 10000, 'el personalizado se aparta (no se espera) y el gasto de 10.000 resta del efectivo de Ana', efA);
 const efB = await efeDe('Bea');
-await call('POST', '/pos/turno/cerrar', { declaraciones: [{ metodo: 'efectivo', moneda: 'COP', monto: efA.esperado }, { metodo: 'bancolombia', moneda: 'COP', monto: 25000 }] }, A);
-await call('POST', '/pos/turno/cerrar', { declaraciones: [{ metodo: 'efectivo', moneda: 'COP', monto: efB.esperado - 5000 }, { metodo: 'bancolombia', moneda: 'COP', monto: 27000 }] }, B2);
+// Los personalizados no se declaran: van en el sobre del entrenador
+await call('POST', '/pos/turno/cerrar', { declaraciones: [{ metodo: 'efectivo', moneda: 'COP', monto: efA.esperado }] }, A);
+await call('POST', '/pos/turno/cerrar', { declaraciones: [{ metodo: 'efectivo', moneda: 'COP', monto: efB.esperado - 5000 }, { metodo: 'bancolombia', moneda: 'COP', monto: 2000 }] }, B2);
 
 console.log('\n── La hoja del día');
 const c = (await call('GET', `/caja/dia?fecha=${hoy}`, null, D)).j;
@@ -78,7 +79,11 @@ const sumaTurnos = c.turnos.filter((t) => t.diferencia !== null).reduce((s, t) =
 check(Math.abs(sumaTurnos - c.totales.diferenciaRef) < 1, 'el resultado del día es la suma de los turnos', { sumaTurnos, tot: c.totales.diferenciaRef });
 const sumaMetodos = c.metodos.reduce((s, m) => s + m.diferenciaRef, 0);
 check(Math.abs(sumaMetodos - c.totales.diferenciaRef) < 1, 'y también la suma de los métodos');
-check(c.ventas.lineas.some((l) => l.tipo === 'personalizado' && l.monto >= 100000), 'lo vendido por línea (personalizados)');
+check(!c.ventas.lineas.some((l) => l.tipo === 'personalizado'), 'los personalizados no entran a lo vendido del cierre', c.ventas.lineas);
+check(c.personalizados.cantidad >= 4 && c.personalizados.apartadoRef >= 100000, 'solo sale el aviso: cuánto de personalizados se apartó', c.personalizados);
+const sobre = c.personalizados.sobres.find((x) => x.entrenador === `Pz dia ${sfx}`);
+const de = (m) => sobre?.montos.find((x) => x.metodo === m && x.moneda === 'COP')?.monto;
+check(de('efectivo') === 50000 && de('bancolombia') === 50000, 'el sobre del entrenador: 50.000 en efectivo y 50.000 en Bancolombia', sobre);
 check(!c.abiertos.includes(`Ana ${sfx}`) && !c.abiertos.includes(`Bea ${sfx}`), 'ya no salen como abiertas');
 check(c.porMoneda.some((x) => x.moneda === 'COP'), 'totales por moneda');
 

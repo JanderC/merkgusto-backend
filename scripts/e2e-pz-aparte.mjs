@@ -1,4 +1,4 @@
-// Personalizados aparte de la contabilidad del gimnasio, precio especial por cliente y semana del periodo.
+// Personalizados aparte de la contabilidad del gimnasio y varios precios por entrenador (sin fechas).
 // Corre contra PRUEBAS (puerto 5051, BD merkgusto_test) → node scripts/e2e-pz-aparte.mjs
 const B = process.env.E2E_URL ?? 'http://localhost:5051/api';
 let ok = 0;
@@ -34,36 +34,31 @@ const ced = String(Date.now()).slice(-8);
 const nuevoSocio = async (n, i) => (await call('POST', '/socios', { nombre: n, apellido: `Pa ${sfx}`, telefono: '04141112233', cedula: `V${Number(ced) + i}` }, C)).j;
 const fin = async () => (await call('GET', `/finanzas/resumen?desde=${hoy}&hasta=${hoy}`, null, D)).j;
 const ent = (await call('POST', '/entrenadores', { nombre: `Yusep ${sfx}`, pin: '5511', pagoTipo: 'ninguno', pagoMoneda: 'COP', personalizadoPrecio: 100000, personalizadoSemanal: 25000, personalizadoMoneda: 'COP', personalizadoComision: 100, personalizadoTarifas: [{ periodo: 'semanas', precio: 20000, nombre: 'Estudiante' }, { periodo: 'meses', precio: 80000 }] }, D)).j;
-const pz = (extra = {}) => ({ tipo: 'personalizado', entrenadorId: ent.id, periodo: 'semanas', cantidad: 1, ...extra });
+const pz = (precio = 25000) => ({ tipo: 'personalizado', entrenadorId: ent.id, precio });
 const vender = (socioId, items, monto, parcial = false) => call('POST', '/pos/ventas', { socioId, items, pagos: [{ metodo: 'efectivo', moneda: 'COP', monto }], ...(parcial && { pagoParcial: true }) }, C);
 
 console.log('\n── Varios precios del entrenador');
 const catE = (await call('GET', '/pos/catalogo', null, C)).j.entrenadores.find((e) => e.id === ent.id);
 check(catE?.tarifas?.length === 4 && catE.tarifas.some((t) => t.periodo === 'semanas' && t.precio === 20000 && t.nombre === 'Estudiante'), 'en caja salen sus 4 precios (mes 100.000 y 80.000, semana 25.000 y 20.000)', catE?.tarifas);
-const libreC = await vender((await nuevoSocio('Libre', 9)).id, [pz({ precioEspecial: 18000 })], 18000);
+const libreC = await vender((await nuevoSocio('Libre', 9)).id, [pz(18000)], 18000);
 check(libreC.s === 400 && /no es uno de los precios/.test(libreC.j?.message), 'la recepción no puede inventar un precio (18.000 no está en la lista)', libreC.j);
 await call('POST', '/pos/turno/abrir', {}, D);
-const vD = await call('POST', '/pos/ventas', { socioId: (await nuevoSocio('Libre2', 10)).id, items: [pz({ precioEspecial: 18000 })], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 18000 }] }, D);
+const vD = await call('POST', '/pos/ventas', { socioId: (await nuevoSocio('Libre2', 10)).id, items: [pz(18000)], pagos: [{ metodo: 'efectivo', moneda: 'COP', monto: 18000 }] }, D);
 check(vD.s === 201, 'administración sí puede poner un precio libre', vD.j);
 
-console.log('\n── Precio especial por cliente');
+console.log('\n── Se escoge uno de sus precios');
 const ana = await nuevoSocio('Ana', 1);
 const f0 = await fin();
-check((await vender(ana.id, [pz({ precioEspecial: 20000 })], 25000)).s === 400, 'con precio especial de 20.000 no cobra 25.000 (pagó de más sin vuelto)');
-const v1 = await vender(ana.id, [pz({ precioEspecial: 20000 })], 20000);
-check(v1.s === 201 && /precio especial/.test(v1.j.items[0].descripcion), 'a Ana se le cobra 20.000 la semana (tarifa 25.000)', v1.j);
-let det = (await call('GET', `/socios/${ana.id}`, null, C)).j;
-check(det.preciosPersonalizado?.some((p) => p.entrenadorId === ent.id && p.periodo === 'semanas' && p.precio === 20000), 'queda guardado en su ficha', det.preciosPersonalizado);
-const v2 = await vender(ana.id, [pz()], 20000);
-check(v2.s === 201, 'la siguiente semana sale sola a 20.000 (sin volver a ponerlo)', v2.j);
-check((await vender(ana.id, [pz()], 25000)).s === 400, 'y no se le cobra la tarifa completa por error');
-const v3 = await vender(ana.id, [pz({ precioEspecial: null })], 25000);
-check(v3.s === 201, '"Usar tarifa" la regresa a 25.000', v3.j);
-det = (await call('GET', `/socios/${ana.id}`, null, C)).j;
-check(!det.preciosPersonalizado?.length, 'y se borra su precio especial');
-const aud = (await call('GET', '/auditoria?limite=30', null, D)).j;
+check((await vender(ana.id, [pz(20000)], 25000)).s === 400, 'con el precio de 20.000 no cobra 25.000 (pagó de más sin vuelto)');
+const v1 = await vender(ana.id, [pz(20000)], 20000);
+check(v1.s === 201 && /Estudiante/.test(v1.j.items[0].descripcion), 'a Ana se le cobra el precio "Estudiante" (20.000)', v1.j);
+const v2 = await vender(ana.id, [pz(20000)], 20000);
+check(v2.s === 201, 'otra vez 20.000', v2.j);
+const v3 = await vender(ana.id, [pz(25000)], 25000);
+check(v3.s === 201 && v3.j.items[0].descripcion === `Personalizado con Yusep ${sfx}`, 'y luego el precio normal de 25.000', v3.j);
+const aud = (await call('GET', '/auditoria?limite=40', null, D)).j;
 const auds = Array.isArray(aud) ? aud : (aud?.filas ?? []);
-if (auds.length) check(auds.some((a) => a.accion === 'personalizado.precio_especial'), 'el cambio de precio queda en la auditoría');
+if (auds.length) check(auds.some((a) => a.accion === 'personalizado.precio_especial'), 'el precio libre de administración queda en la auditoría');
 
 console.log('\n── Fuera de las cuentas del gimnasio');
 const f1 = await fin();
@@ -106,12 +101,12 @@ check(cerca(fe.totales.utilidad, fd.totales.utilidad), 'la utilidad del gimnasio
 const an = await call('POST', `/entrenadores/pagos/${pago.j.id}/anular`, { motivo: 'prueba' }, D);
 check(an.s === 200 && cerca((await fin()).entrenadores.entregado, fd.entrenadores.entregado), 'anular el pago anula también la entrega');
 
-console.log('\n── Semana del periodo (app del entrenador)');
+console.log('\n── App del entrenador (sin semanas)');
 await call('PUT', `/entrenadores/${ent.id}/acceso`, { usuario: `pa${sfx}e`, password: 'clave123' }, D);
 const E = (await call('POST', '/auth/login', { usuario: `pa${sfx}e`, password: 'clave123' })).j.token;
 const mp = (await call('GET', '/coach/personalizados', null, E)).j;
 const fAna = mp.filas.find((f) => f.socioId === ana.id);
-check(fAna?.semana?.semana === 1 && fAna.semana.de === 3 && fAna.ultimoPago?.fecha, 'Ana pagó 3 semanas seguidas: va en la semana 1 de 3', fAna);
+check(fAna?.estado === 'pagado' && fAna.pagados === 3 && fAna.pendienteTexto === 'COP 65.000' && !('semana' in fAna), 'Ana: pagado 3 veces (COP 65.000) que él todavía no ha cobrado', fAna);
 const mis = (await call('GET', '/coach/clientes', null, E)).j;
 const cBeto = mis.find((c) => c.id === beto.id);
 check(!precioPlanCop || (cBeto?.semana?.semana === 1 && cBeto.semana.de >= 4 && cBeto.pagoEl), 'Beto (mensualidad): pagó hoy, semana 1 de 4', cBeto && { semana: cBeto.semana, pagoEl: cBeto.pagoEl });

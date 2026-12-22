@@ -133,7 +133,7 @@ console.log('Egresos en el turno (caja ciega)');
 const eg = await call('POST', '/pos/movimientos', { tipo: 'egreso', categoria: 'Proveedores', concepto: 'Pago de botellones', metodo: 'efectivo', moneda: 'COP', monto: 10000 }, C);
 check(eg.s === 201, 'cajera registra egreso de caja', eg.j);
 const vista = (await call('GET', '/pos/turno', null, C)).j;
-check(vista && Object.keys(vista).sort().join() === 'abiertoEn,id,numero', 'caja ciega total: la cajera no ve ventas, conteos ni gastos', vista);
+check(vista && Object.keys(vista).sort().join() === 'abiertoEn,id,numero,sobres' && vista.sobres.length === 0, 'caja ciega total: la cajera no ve ventas, conteos ni gastos', vista);
 
 console.log('Cierre ciego multimoneda');
 // Esperado: efectivo VES 13.750 · USD 30+40 = 70 · COP fondo 50.000 + 5.000 − 16.500 vuelto − 10.000 egreso = 28.500

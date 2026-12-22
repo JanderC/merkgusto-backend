@@ -96,7 +96,7 @@ check((await call('GET', '/caja/devoluciones', null, C)).s === 403, 'la cajera n
 
 console.log('\n── Caja ciega total');
 const vistaC = (await call('GET', '/pos/turno', null, C)).j;
-check(Object.keys(vistaC).sort().join() === 'abiertoEn,id,numero', 'la cajera no ve ventas, conteos ni gastos de su turno', vistaC);
+check(Object.keys(vistaC).sort().join() === 'abiertoEn,id,numero,sobres' && vistaC.sobres.length === 0, 'la cajera no ve ventas, conteos ni gastos de su turno', vistaC);
 let bloqueo = null;
 for (let i = 0; i < 10 && bloqueo === null; i++) {
   const r = await call('GET', `/pos/devoluciones/ticket/${venta.j.numero}`, null, C);

@@ -1,18 +1,17 @@
 /**
- * ENTRENAMIENTO PERSONALIZADO
+ * ENTRENAMIENTO PERSONALIZADO (sin fechas)
  *
- *  Cobro:   en caja, como un renglón más del ticket (con plan, productos o solo).
- *           El precio sale SIEMPRE de la tarifa del entrenador (mensual o semanal) × periodos.
+ *  Cobro:   en caja, como un renglón más del ticket. La cajera escoge uno de los precios del
+ *           entrenador (o el especial del cliente). No hay semanas, meses ni fechas.
  *           Al cobrarlo el cliente queda asignado a ese entrenador (lo ve en su app).
- *  Fechas:  igual que las membresías. Mes a mes (23 nov → 23 dic) y semana a semana.
- *           Si renueva con el mismo entrenador y aún está vigente, sigue desde su vencimiento.
- *  Estado:  al día · vence pronto · vencido · debe saldo (pagó una parte) · por empezar.
- *  Entrenador: le corresponde su % de lo cobrado. Entra a su pago una sola vez y solo cuando
- *           el cliente terminó de pagar (si quedó debiendo, se retiene hasta que abone todo).
- *  Dinero:  es del entrenador, no del gimnasio: no suma a los ingresos del gimnasio y su entrega
- *           al entrenador no es gasto del gimnasio (categoría "Entrega de personalizados").
- *  Precio especial: a un cliente se le puede dejar más barato (25.000 → 20.000 la semana).
- *           Queda guardado y se usa en sus próximas renovaciones con ese entrenador.
+ *  Estado:  pagado (el entrenador todavía no ha cobrado) · debe (pagó una parte) · no ha pagado.
+ *           Queda "pagado" hasta que el entrenador cobra su liquidación: ahí se le quita al cliente
+ *           y vuelve a "no ha pagado" hasta que pague uno nuevo.
+ *  Dinero:  es del entrenador, no del gimnasio. La cajera lo aparta (sobre del entrenador): no entra
+ *           al cuadre de la caja ni a los ingresos del gimnasio, y su entrega al entrenador no es
+ *           gasto del gimnasio (categoría "Entrega de personalizados").
+ *  Entrenador: le corresponde su % de lo cobrado. Entra a su pago una sola vez y solo cuando el
+ *           cliente terminó de pagar (si quedó debiendo, se retiene hasta que abone todo).
  */
 import { sql } from 'kysely';
 import { getConfig } from '../configuracion/config.service.js';
@@ -20,38 +19,23 @@ import { db, type Db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { badRequest, conflict, notFound } from '../../lib/http.js';
 import { convertir, fmt, MONEDA_REF, redondear, totalesPorMoneda, type Tasas } from '../../lib/monedas.js';
-import { diasEntre, hoy, sumarDias } from '../../lib/util.js';
-import { calcularFin, describirDuracion } from '../membresias/membresias.service.js';
+import { hoy } from '../../lib/util.js';
 import { getTasas } from '../tasas/tasas.service.js';
 
 export type PeriodoPersonalizado = 'meses' | 'semanas';
-export const DIAS_AVISO = 5;
 
 export interface ItemPersonalizado {
   entrenadorId: string;
-  periodo: PeriodoPersonalizado;
-  cantidad: number;
-  desde?: 'continuar' | 'hoy';
-  /** Precio por periodo acordado con este cliente. null = volver a la tarifa del entrenador. */
+  /** Uno de los precios del entrenador (o el especial del cliente). Administración puede poner otro. */
+  precio?: number;
+  /** Compatibilidad con la caja anterior (cobraba por periodo): sin precio se usa su tarifa × cantidad */
+  periodo?: PeriodoPersonalizado;
+  cantidad?: number;
   precioEspecial?: number | null;
 }
 
 /** Categoría del egreso con que se le entregan al entrenador sus personalizados (no es gasto del gimnasio). */
 export const CATEGORIA_ENTREGA_PZ = 'Entrega de personalizados';
-
-/** "Semana N de M" dentro del bloque pagado (desde → hasta) que cubre hoy. */
-/** Semana de calendario (lunes a viernes) de un día; sábado y domingo pasan a la semana siguiente. */
-export function semanaCalendario(dia: string) {
-  const dow = new Date(`${dia}T12:00:00Z`).getUTCDay(); // 0 domingo … 6 sábado
-  const lunes = dow === 0 ? sumarDias(dia, 1) : dow === 6 ? sumarDias(dia, 2) : sumarDias(dia, 1 - dow);
-  return { lunes, viernes: sumarDias(lunes, 4) };
-}
-
-export function semanaDelPeriodo(desde: string | null, hasta: string | null, h = hoy()): { semana: number; de: number } | null {
-  if (!desde || !hasta || desde > h || hasta < h) return null;
-  const de = Math.max(1, Math.round((diasEntre(desde, hasta) + 1) / 7));
-  return { semana: Math.min(de, Math.floor(diasEntre(desde, h) / 7) + 1), de };
-}
 
 /** Todos los precios del entrenador: el mensual y semanal principales y los extra (ej. estudiante). */
 export function tarifasDe(e: { personalizadoPrecio: unknown; personalizadoSemanal: unknown; personalizadoTarifas?: unknown }) {
@@ -76,125 +60,75 @@ const nombreDe = (e: { nombre: string; apellido: string }) => `${e.nombre} ${e.a
 /** 2026-12-26 → "26 dic" */
 const diaMes = (iso: string) => new Date(`${iso}T12:00:00Z`).toLocaleDateString('es-VE', { day: 'numeric', month: 'short', timeZone: 'UTC' }).replace('.', '');
 
-/** Tarifa vigente del entrenador para ese periodo (desde la base de datos, nunca del navegador). */
-export async function tarifaDe(dbx: Db, entrenadorId: string, periodo: PeriodoPersonalizado) {
-  const e = await dbx
-    .selectFrom('entrenadores')
-    .select(['id', 'nombre', 'apellido', 'activo', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision', 'personalizadoTarifas'])
-    .where('id', '=', entrenadorId)
-    .executeTakeFirst();
-  if (!e || !e.activo) throw badRequest('Ese entrenador no está activo');
-  const tarifa = periodo === 'meses' ? e.personalizadoPrecio : e.personalizadoSemanal;
-  if (tarifa === null || Number(tarifa) <= 0) {
-    throw badRequest(
-      periodo === 'meses'
-        ? `${nombreDe(e)} no tiene tarifa de personalizado. Se configura en Panel › Entrenadores.`
-        : `${nombreDe(e)} no tiene tarifa semanal de personalizado: cobra por mes.`,
-    );
-  }
-  return { entrenador: e, nombre: nombreDe(e), tarifa: Number(tarifa), moneda: e.personalizadoMoneda, comision: Number(e.personalizadoComision) };
-}
-
 /**
- * Prepara el renglón del ticket: precio, fechas y lo que le toca al entrenador.
+ * Prepara el renglón del ticket: precio y lo que le toca al entrenador. Sin fechas.
  * Se llama dentro de la transacción de la venta.
  */
 export async function prepararPersonalizado(trx: Db, socioId: string, it: ItemPersonalizado, usuarioId?: string) {
-  const t = await tarifaDe(trx, it.entrenadorId, it.periodo);
-  const h = hoy();
-  // Precio especial del cliente: si la caja manda uno nuevo se guarda; si no, se usa el que ya tenía
-  const guardado = await trx
-    .selectFrom('personalizadoPrecios')
-    .select('precio')
-    .where('socioId', '=', socioId)
-    .where('entrenadorId', '=', it.entrenadorId)
-    .where('periodo', '=', it.periodo)
+  const e = await trx
+    .selectFrom('entrenadores')
+    .select(['id', 'nombre', 'apellido', 'activo', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoComision', 'personalizadoTarifas'])
+    .where('id', '=', it.entrenadorId)
     .executeTakeFirst();
-  let unitario = guardado ? Number(guardado.precio) : t.tarifa;
-  if (it.precioEspecial !== undefined) {
-    const nuevo = it.precioEspecial === null ? t.tarifa : redondear(it.precioEspecial, t.moneda);
-    if (!(nuevo > 0)) throw badRequest('El precio especial debe ser mayor a cero');
-    // La recepción solo puede usar los precios que el dueño puso al entrenador; un precio libre es de administración
-    const permitidos = tarifasDe(t.entrenador).filter((x) => x.periodo === it.periodo).map((x) => x.precio);
-    if (!permitidos.includes(nuevo)) {
-      const u = usuarioId ? await trx.selectFrom('usuarios').select('rol').where('id', '=', usuarioId).executeTakeFirst() : null;
-      if (u?.rol !== 'dueno' && u?.rol !== 'admin_caja') {
-        throw badRequest(`${fmt(nuevo, t.moneda)} no es uno de los precios de ${t.nombre}. Elige uno de sus precios o pídele a administración que lo agregue en Entrenadores.`);
-      }
-    }
-    const antes = unitario;
-    if (nuevo === t.tarifa) {
-      await trx.deleteFrom('personalizadoPrecios').where('socioId', '=', socioId).where('entrenadorId', '=', it.entrenadorId).where('periodo', '=', it.periodo).execute();
-    } else {
-      await trx
-        .insertInto('personalizadoPrecios')
-        .values({ socioId, entrenadorId: it.entrenadorId, periodo: it.periodo, precio: nuevo, actualizadoPor: usuarioId ?? null })
-        .onConflict((oc) => oc.columns(['socioId', 'entrenadorId', 'periodo']).doUpdateSet({ precio: nuevo, actualizadoPor: usuarioId ?? null, actualizadoEn: sql`now()` as never }))
-        .execute();
-    }
-    if (nuevo !== antes) {
-      await trx
-        .insertInto('auditoria')
-        .values({ usuarioId: usuarioId ?? null, accion: 'personalizado.precio_especial', detalle: JSON.stringify({ socioId, entrenadorId: it.entrenadorId, periodo: it.periodo, tarifa: t.tarifa, antes, ahora: nuevo, moneda: t.moneda }) })
-        .execute();
-    }
-    unitario = nuevo;
-  }
-  const especial = unitario !== t.tarifa;
-  const precio = redondear(unitario * it.cantidad, t.moneda);
-  let inicio = h;
-  let ancla: string | undefined;
-  if ((it.desde ?? 'continuar') === 'continuar') {
-    const ult = await trx
-      .selectFrom('personalizados')
-      .select(sql<string>`max(fecha_fin)::text`.as('fin'))
-      .where('socioId', '=', socioId)
-      .where('entrenadorId', '=', it.entrenadorId)
-      .where('estado', '=', 'activa')
-      .executeTakeFirst();
-    if (ult?.fin && ult.fin >= h) {
-      inicio = sumarDias(ult.fin, 1);
-      ancla = ult.fin;
-    }
-  }
-  let fin: string;
-  if (it.periodo === 'semanas') {
-    // El entrenador trabaja por semana de calendario (lunes a viernes), no de martes a martes:
-    // pagar la semana el miércoles cubre del lunes al viernes de esa semana.
-    const sem = semanaCalendario(inicio);
-    inicio = sem.lunes;
-    fin = sumarDias(sem.viernes, 7 * (it.cantidad - 1));
+  if (!e || !e.activo) throw badRequest('Ese entrenador no está activo');
+  const nombre = nombreDe(e);
+  const moneda = e.personalizadoMoneda;
+  const tarifas = tarifasDe(e);
+  if (!tarifas.length) throw badRequest(`${nombre} no tiene precio de personalizado. Se configura en Panel › Entrenadores.`);
+  const especiales = (await trx.selectFrom('personalizadoPrecios').select(['periodo', 'precio']).where('socioId', '=', socioId).where('entrenadorId', '=', it.entrenadorId).execute()).map((x) => ({
+    periodo: x.periodo,
+    precio: Number(x.precio),
+  }));
+  let precio: number;
+  if (it.precio !== undefined) {
+    precio = redondear(it.precio, moneda);
   } else {
-    fin = calcularFin(inicio, { tipoDuracion: it.periodo, cantidad: it.cantidad }, ancla);
+    const per = it.periodo ?? tarifas[0]!.periodo;
+    const base = it.precioEspecial ?? especiales.find((x) => x.periodo === per)?.precio ?? tarifas.find((t) => t.periodo === per)?.precio ?? tarifas[0]!.precio;
+    precio = redondear(base * (it.cantidad ?? 1), moneda);
   }
-  const duracion = describirDuracion({ tipoDuracion: it.periodo, cantidad: it.cantidad });
+  if (!(precio > 0)) throw badRequest('El precio del personalizado debe ser mayor a cero');
+  const tarifa = tarifas.find((t) => t.precio === precio);
+  const especial = especiales.find((x) => x.precio === precio);
+  if (it.precio !== undefined && !tarifa && !especial) {
+    // La recepción solo usa los precios que el dueño puso al entrenador; un precio libre es de administración
+    const u = usuarioId ? await trx.selectFrom('usuarios').select('rol').where('id', '=', usuarioId).executeTakeFirst() : null;
+    if (u?.rol !== 'dueno' && u?.rol !== 'admin_caja') {
+      throw badRequest(`${fmt(precio, moneda)} no es uno de los precios de ${nombre}. Elige uno de sus precios o pídele a administración que lo agregue en Entrenadores.`);
+    }
+    await trx
+      .insertInto('auditoria')
+      .values({ usuarioId: usuarioId ?? null, accion: 'personalizado.precio_especial', detalle: JSON.stringify({ socioId, entrenadorId: it.entrenadorId, ahora: precio, moneda }) })
+      .execute();
+  }
+  const h = hoy();
+  const etiqueta = tarifa?.nombre ? ` · ${tarifa.nombre}` : tarifa ? '' : ' · precio especial';
   return {
-    ...t,
+    entrenador: e,
+    nombre,
+    moneda,
+    comision: Number(e.personalizadoComision),
     precio,
-    inicio,
-    fin,
-    duracion,
-    montoEntrenador: redondear((precio * t.comision) / 100, t.moneda),
-    descripcion: `Personalizado con ${t.nombre} (${duracion})${especial ? ' · precio especial' : ''}`,
-    unitario,
-    especial,
+    periodo: (tarifa?.periodo ?? especial?.periodo ?? 'semanas') as PeriodoPersonalizado,
+    inicio: h,
+    fin: h,
+    montoEntrenador: redondear((precio * Number(e.personalizadoComision)) / 100, moneda),
+    descripcion: `Personalizado con ${nombre}${etiqueta}`,
   };
 }
 
-export async function crearPersonalizado(
-  trx: Db,
-  p: Awaited<ReturnType<typeof prepararPersonalizado>> & { socioId: string; ventaId: string; periodo: PeriodoPersonalizado; cantidad: number; usuarioId: string },
-) {
+export async function crearPersonalizado(trx: Db, p: Awaited<ReturnType<typeof prepararPersonalizado>> & { socioId: string; ventaId: string; usuarioId: string }) {
   const fila = await trx
     .insertInto('personalizados')
     .values({
       socioId: p.socioId,
       entrenadorId: p.entrenador.id,
       ventaId: p.ventaId,
+      // Sin fechas: se guarda el día del cobro solo como registro
       fechaInicio: p.inicio,
       fechaFin: p.fin,
       tipoDuracion: p.periodo,
-      cantidad: p.cantidad,
+      cantidad: 1,
       precio: p.precio,
       moneda: p.moneda,
       comisionPct: p.comision,
@@ -224,7 +158,21 @@ export async function anularPersonalizadosDeVenta(trx: Db, ventaId: string) {
 
 // ═════════════ Estado: quién pagó y quién no ═════════════
 
-export type EstadoPersonalizado = 'al_dia' | 'vence' | 'vencido' | 'debe' | 'por_empezar' | 'sin_pago';
+/** pagado: el entrenador todavía no ha cobrado · debe: pagó una parte · sin_pago: no ha pagado */
+export type EstadoPersonalizado = 'pagado' | 'debe' | 'sin_pago';
+
+export interface PzPagado {
+  id: number;
+  fecha: Date;
+  ticket: number | null;
+  precio: number;
+  moneda: Moneda;
+  precioTexto: string;
+  /** Lo registró la administración sin pasar por caja */
+  sinCobro: boolean;
+  /** Ya entró en la liquidación del entrenador (él ya cobró) */
+  liquidado: boolean;
+}
 
 export interface FilaPersonalizado {
   socioId: string;
@@ -236,29 +184,34 @@ export interface FilaPersonalizado {
   entrenador: string;
   estado: EstadoPersonalizado;
   estadoTexto: string;
-  /** Bloque continuo pagado */
-  desde: string | null;
-  hasta: string | null;
-  diasRestantes: number;
-  /** Último cobro (sinCobro: lo registró la administración sin pasar por caja) */
-  ultimoPago: { fecha: Date; ticket: number | null; precioTexto: string; duracion: string; precio: number; moneda: Moneda; sinCobro: boolean; tipoDuracion?: string; inicio?: string; fin?: string } | null;
-  /** Último periodo registrado (el que se puede editar) */
-  ultimo: { id: number; fechaInicio: string; fechaFin: string } | null;
-  /** En qué semana va de lo que tiene pagado (ej. semana 2 de 4) */
-  semana: { semana: number; de: number } | null;
+  /** Lo pagado que el entrenador todavía no ha cobrado (el más reciente primero) */
+  pendientes: PzPagado[];
+  pendienteTexto: string | null;
   deudaTexto: string | null;
-  pagos: number;
-  /** Todos sus pagos con ese entrenador (el más reciente primero) */
-  historial?: Array<{ id: number; fecha: Date; precioTexto: string; duracion: string; periodo: string; fechaInicio: string; fechaFin: string; ticket: number | null; sinCobro: boolean; tipoDuracion: string; cantidad: number; precio: number; moneda: Moneda; liquidado: boolean }>;
+  /** Último personalizado pagado con ese entrenador (cobrado o no) */
+  ultimoPago: { fecha: Date; precioTexto: string; sinCobro: boolean } | null;
+  /** Historial con ese entrenador (solo al pedir un cliente) */
+  historial?: PzPagado[];
 }
 
+/** Primero lo que requiere acción. */
+const ORDEN: Record<EstadoPersonalizado, number> = { debe: 0, sin_pago: 1, pagado: 2 };
+
+const sumaTexto = (xs: Array<{ precio: number; moneda: Moneda }>) => {
+  const por = new Map<Moneda, number>();
+  for (const x of xs) por.set(x.moneda, (por.get(x.moneda) ?? 0) + x.precio);
+  return [...por].map(([m, n]) => fmt(n, m)).join(' + ');
+};
+
 /**
- * Tablero de personalizados: cada cliente con su entrenador y si está al día.
- * Incluye a los clientes asignados al entrenador que nunca han pagado personalizado.
+ * Tablero de personalizados: cada cliente con su entrenador y si pagó o no.
+ * "Pagado" dura hasta que el entrenador cobra; luego vuelve a "no ha pagado" hasta que pague otro.
+ * Incluye a los clientes asignados al entrenador que no tienen uno pagado.
  */
-export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?: string; diasVencidos?: number } = {}): Promise<FilaPersonalizado[]> {
-  const h = hoy();
-  const limite = sumarDias(h, -(f.diasVencidos ?? 60));
+export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?: string } = {}): Promise<FilaPersonalizado[]> {
+  const { pagosDesde } = await getConfig('entrenadores');
+  // Pendientes = activos que el entrenador no ha cobrado (lo de antes de la fecha de corte ya se pagó por fuera)
+  const pendienteSql = sql<boolean>`(p.entrenador_pago_id is null and ${pagosDesde ? sql`(p.creado_en at time zone 'America/Caracas')::date >= ${pagosDesde}::date` : sql`true`})`;
   let q = db
     .selectFrom('personalizados as p')
     .innerJoin('socios as s', 's.id', 'p.socioId')
@@ -268,10 +221,6 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       'p.id',
       'p.socioId',
       'p.entrenadorId',
-      'p.fechaInicio',
-      'p.fechaFin',
-      'p.tipoDuracion',
-      'p.cantidad',
       'p.precio',
       'p.moneda',
       'p.creadoEn',
@@ -283,81 +232,51 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       sql<string>`trim(s.nombre || ' ' || s.apellido)`.as('nombre'),
       sql<boolean>`s.foto is not null`.as('tieneFoto'),
       sql<string>`trim(e.nombre || ' ' || e.apellido)`.as('entrenador'),
+      pendienteSql.as('pendiente'),
     ])
     .where('p.estado', '=', 'activa')
     .where('s.activo', '=', true)
-    // Solo parejas cliente-entrenador con algo reciente
-    .where(({ exists, selectFrom }) =>
-      exists(
-        selectFrom('personalizados as r')
-          .select('r.id')
-          .whereRef('r.socioId', '=', 'p.socioId')
-          .whereRef('r.entrenadorId', '=', 'p.entrenadorId')
-          .where('r.estado', '=', 'activa')
-          .where('r.fechaFin', '>=', limite),
-      ),
-    )
-    .orderBy('p.fechaFin', 'desc');
+    .orderBy('p.creadoEn', 'desc');
   if (f.entrenadorId) q = q.where('p.entrenadorId', '=', f.entrenadorId);
   if (f.socioId) q = q.where('p.socioId', '=', f.socioId);
+  // Sin un cliente, solo lo pendiente (el historial completo se pide por cliente)
+  else q = q.where(pendienteSql);
   const filas = await q.execute();
 
-  const ventaIds = [...new Set(filas.map((x) => x.ventaId).filter((x): x is string => !!x))];
-  const deudas = ventaIds.length
-    ? await db.selectFrom('deudas').select(['ventaId', 'saldo', 'moneda']).where('ventaId', 'in', ventaIds).where('estado', '=', 'pendiente').execute()
-    : [];
+  const ventaIds = [...new Set(filas.filter((x) => x.pendiente).map((x) => x.ventaId).filter((x): x is string => !!x))];
+  const deudas = ventaIds.length ? await db.selectFrom('deudas').select(['ventaId', 'saldo', 'moneda']).where('ventaId', 'in', ventaIds).where('estado', '=', 'pendiente').execute() : [];
 
   const grupos = new Map<string, typeof filas>();
   for (const x of filas) {
     const k = `${x.socioId}|${x.entrenadorId}`;
     grupos.set(k, [...(grupos.get(k) ?? []), x]);
   }
+  const aPz = (r: (typeof filas)[number]): PzPagado => ({
+    id: r.id,
+    fecha: r.creadoEn,
+    ticket: r.ticket,
+    precio: Number(r.precio),
+    moneda: r.moneda,
+    precioTexto: r.ventaId ? fmt(Number(r.precio), r.moneda) : 'Sin cobro',
+    sinCobro: !r.ventaId,
+    liquidado: !!r.entrenadorPagoId,
+  });
 
   const out: FilaPersonalizado[] = [];
-  for (const rows of grupos.values()) {
+  const conFila = new Set<string>();
+  for (const [k, rows] of grupos) {
     const r0 = rows[0]!;
-    // Bloque continuo de días pagados que cubre hoy (o el próximo)
-    const futuras = rows.filter((r) => r.fechaFin >= h).sort((a, b) => a.fechaInicio.localeCompare(b.fechaInicio));
-    let desde: string | null = null;
-    let hasta: string | null = null;
-    if (futuras.length) {
-      desde = futuras[0]!.fechaInicio;
-      hasta = futuras[0]!.fechaFin;
-      for (const r of futuras.slice(1)) {
-        // Seguido (las semanas de viernes a lunes también cuentan como seguidas)
-        if (r.fechaInicio <= sumarDias(hasta, 3)) {
-          if (r.fechaFin > hasta) hasta = r.fechaFin;
-        } else break;
-      }
-    }
-    const ultimaFin = rows.reduce((m, r) => (r.fechaFin > m ? r.fechaFin : m), rows[0]!.fechaFin);
-    const ultimo = [...rows].sort((a, b) => +new Date(b.creadoEn) - +new Date(a.creadoEn))[0]!;
-    const debe = rows
+    const pend = rows.filter((r) => r.pendiente);
+    const debe = pend
       .map((r) => deudas.find((d) => d.ventaId === r.ventaId))
       .filter((d): d is NonNullable<typeof d> => !!d)
       .filter((d, i, arr) => arr.findIndex((x) => x.ventaId === d.ventaId) === i);
     const deudaTexto = debe.length ? debe.map((d) => fmt(Number(d.saldo), d.moneda)).join(' + ') : null;
-    const vigente = !!desde && desde <= h;
-    const dias = vigente ? diasEntre(h, hasta!) + 1 : 0;
-    let estado: EstadoPersonalizado;
-    let estadoTexto: string;
-    if (deudaTexto) {
-      estado = 'debe';
-      estadoTexto = `Debe ${deudaTexto}`;
-    } else if (!desde) {
-      estado = 'vencido';
-      const hace = diasEntre(ultimaFin, h);
-      estadoTexto = hace <= 0 ? 'Venció hoy' : `Venció hace ${hace} día${hace === 1 ? '' : 's'}`;
-    } else if (!vigente) {
-      estado = 'por_empezar';
-      estadoTexto = `Pagado desde el ${diaMes(desde)}`;
-    } else if (dias <= DIAS_AVISO) {
-      estado = 'vence';
-      estadoTexto = dias <= 1 ? 'Vence hoy' : `Le quedan ${dias} días`;
-    } else {
-      estado = 'al_dia';
-      estadoTexto = `Al día · ${dias} días`;
-    }
+    const pendientes = pend.map(aPz);
+    const estado: EstadoPersonalizado = deudaTexto ? 'debe' : pendientes.length ? 'pagado' : 'sin_pago';
+    // Sin nada pendiente con ese entrenador: solo cuenta si sigue siendo su cliente (se agrega abajo)
+    if (estado === 'sin_pago' && !f.socioId) continue;
+    conFila.add(k);
     out.push({
       socioId: r0.socioId,
       codigo: r0.codigo,
@@ -367,48 +286,16 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       entrenadorId: r0.entrenadorId,
       entrenador: r0.entrenador,
       estado,
-      estadoTexto,
-      desde,
-      hasta: hasta ?? ultimaFin,
-      diasRestantes: dias,
-      ultimoPago: {
-        fecha: ultimo.creadoEn,
-        ticket: ultimo.ticket,
-        precio: Number(ultimo.precio),
-        moneda: ultimo.moneda,
-        precioTexto: ultimo.ventaId ? fmt(Number(ultimo.precio), ultimo.moneda) : 'Sin cobro',
-        duracion: ultimo.ventaId ? describirDuracion({ tipoDuracion: ultimo.tipoDuracion, cantidad: ultimo.cantidad }) : `${diaMes(ultimo.fechaInicio)} → ${diaMes(ultimo.fechaFin)}`,
-        sinCobro: !ultimo.ventaId,
-        tipoDuracion: ultimo.tipoDuracion,
-        inicio: ultimo.fechaInicio,
-        fin: ultimo.fechaFin,
-      },
-      ultimo: { id: ultimo.id, fechaInicio: ultimo.fechaInicio, fechaFin: ultimo.fechaFin },
-      semana: semanaDelPeriodo(desde, hasta, h),
+      estadoTexto: estado === 'debe' ? `Debe ${deudaTexto}` : estado === 'pagado' ? (pendientes.length > 1 ? `Pagado (${pendientes.length})` : 'Pagado') : 'No ha pagado',
+      pendientes,
+      pendienteTexto: pendientes.length ? sumaTexto(pendientes.filter((x) => !x.sinCobro)) || 'Sin cobro' : null,
       deudaTexto,
-      pagos: rows.length,
-      historial: [...rows]
-        .sort((a, b) => +new Date(b.creadoEn) - +new Date(a.creadoEn))
-        .map((r) => ({
-          id: r.id,
-          fecha: r.creadoEn,
-          precioTexto: r.ventaId ? fmt(Number(r.precio), r.moneda) : 'Sin cobro',
-          duracion: describirDuracion({ tipoDuracion: r.tipoDuracion, cantidad: r.cantidad }),
-          periodo: `${diaMes(r.fechaInicio)} → ${diaMes(r.fechaFin)}`,
-          fechaInicio: r.fechaInicio,
-          fechaFin: r.fechaFin,
-          ticket: r.ticket,
-          sinCobro: !r.ventaId,
-          tipoDuracion: r.tipoDuracion,
-          cantidad: r.cantidad,
-          precio: Number(r.precio),
-          moneda: r.moneda,
-          liquidado: !!r.entrenadorPagoId,
-        })),
+      ultimoPago: { fecha: r0.creadoEn, precioTexto: aPz(r0).precioTexto, sinCobro: !r0.ventaId },
+      historial: f.socioId ? rows.map(aPz) : undefined,
     });
   }
 
-  // Clientes asignados al entrenador que nunca han pagado personalizado con él
+  // Clientes asignados al entrenador sin un personalizado pagado con él
   let qa = db
     .selectFrom('socios as s')
     .innerJoin('entrenadores as e', 'e.id', 's.entrenadorId')
@@ -420,17 +307,16 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       sql<string>`trim(s.nombre || ' ' || s.apellido)`.as('nombre'),
       sql<boolean>`s.foto is not null`.as('tieneFoto'),
       sql<string>`trim(e.nombre || ' ' || e.apellido)`.as('entrenador'),
+      sql<Date | null>`(select max(r.creado_en) from personalizados r where r.socio_id = s.id and r.entrenador_id = s.entrenador_id and r.estado = 'activa')`.as('ultimo'),
     ])
     .where('s.activo', '=', true)
     .where('e.activo', '=', true)
     // Solo entrenadores que dan personalizado: los demás clientes asignados no "deben" nada
-    .where('e.personalizadoPrecio', '>', 0 as never)
-    .where(({ not, exists, selectFrom }) =>
-      not(exists(selectFrom('personalizados as r').select('r.id').whereRef('r.socioId', '=', 's.id').whereRef('r.entrenadorId', '=', 's.entrenadorId').where('r.estado', '=', 'activa'))),
-    );
+    .where((eb) => eb.or([eb('e.personalizadoPrecio', '>', 0 as never), eb('e.personalizadoSemanal', '>', 0 as never)]));
   if (f.entrenadorId) qa = qa.where('s.entrenadorId', '=', f.entrenadorId);
   if (f.socioId) qa = qa.where('s.id', '=', f.socioId);
   for (const s of await qa.execute()) {
+    if (conFila.has(`${s.id}|${s.entrenadorId}`)) continue;
     out.push({
       socioId: s.id,
       codigo: s.codigo,
@@ -440,51 +326,55 @@ export async function tableroPersonalizados(f: { entrenadorId?: string; socioId?
       entrenadorId: s.entrenadorId!,
       entrenador: s.entrenador,
       estado: 'sin_pago',
-      estadoTexto: 'Asignado, nunca ha pagado personalizado',
-      desde: null,
-      hasta: null,
-      diasRestantes: 0,
-      ultimoPago: null,
-      ultimo: null,
-      semana: null,
+      estadoTexto: s.ultimo ? 'No ha pagado' : 'Nunca ha pagado personalizado',
+      pendientes: [],
+      pendienteTexto: null,
       deudaTexto: null,
-      pagos: 0,
+      ultimoPago: s.ultimo ? { fecha: s.ultimo, precioTexto: '', sinCobro: false } : null,
     });
   }
-  return out.sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado] || (a.hasta ?? '').localeCompare(b.hasta ?? '') || a.nombre.localeCompare(b.nombre, 'es'));
+  return out.sort((a, b) => ORDEN[a.estado] - ORDEN[b.estado] || a.nombre.localeCompare(b.nombre, 'es'));
 }
 
-/** Primero lo que requiere acción. */
-const ORDEN: Record<EstadoPersonalizado, number> = { debe: 0, vencido: 1, vence: 2, sin_pago: 3, por_empezar: 4, al_dia: 5 };
-
-/** Personalizados vigentes del cliente (para la caja y su ficha). */
+/** Personalizados del cliente (para la caja y su ficha): pagado / debe, con su historial. */
 export async function personalizadosDeSocio(socioId: string) {
-  const filas = (await tableroPersonalizados({ socioId, diasVencidos: 120 })).filter((f) => f.estado !== 'sin_pago');
-  return filas.map((f) => ({ entrenadorId: f.entrenadorId, entrenador: f.entrenador, estado: f.estado, estadoTexto: f.estadoTexto, desde: f.desde, hasta: f.hasta, diasRestantes: f.diasRestantes, deudaTexto: f.deudaTexto, ultimo: f.ultimo, sinCobro: f.ultimoPago?.sinCobro ?? false, semana: f.semana, pagoEl: f.ultimoPago?.fecha ?? null, periodos: f.historial ?? [] }));
+  const filas = (await tableroPersonalizados({ socioId })).filter((f) => f.estado !== 'sin_pago' || (f.historial?.length ?? 0) > 0);
+  return filas.map((f) => ({
+    entrenadorId: f.entrenadorId,
+    entrenador: f.entrenador,
+    estado: f.estado,
+    estadoTexto: f.estadoTexto,
+    deudaTexto: f.deudaTexto,
+    pendientes: f.pendientes,
+    pendienteTexto: f.pendienteTexto,
+    pagoEl: f.pendientes[0]?.fecha ?? null,
+    periodos: f.historial ?? [],
+  }));
 }
 
 // ═════════════ Ajustes de la administración (no pasan por caja) ═════════════
 
 /**
  * Registrar un personalizado SIN cobro (ya lo había pagado antes del sistema, cortesía…).
- * No crea venta, no suma a caja y no le genera pago al entrenador (monto 0).
+ * No crea venta, no suma a caja y no le genera dinero al entrenador (monto 0).
+ * Queda "pagado" hasta que el entrenador cobre su próxima liquidación.
  */
-export async function personalizadoSinCobro(a: { socioId: string; entrenadorId: string; fechaInicio: string; fechaFin: string; usuarioId: string }) {
-  if (a.fechaFin < a.fechaInicio) throw badRequest('La fecha de vencimiento no puede ser antes del inicio');
+export async function personalizadoSinCobro(a: { socioId: string; entrenadorId: string; usuarioId: string }) {
   return db.transaction().execute(async (trx) => {
     const e = await trx.selectFrom('entrenadores').select(['id', 'activo', 'personalizadoMoneda', 'personalizadoComision']).where('id', '=', a.entrenadorId).executeTakeFirst();
     if (!e?.activo) throw badRequest('Ese entrenador no está activo');
     const s = await trx.selectFrom('socios').select(['id', 'activo']).where('id', '=', a.socioId).executeTakeFirst();
     if (!s?.activo) throw badRequest('Cliente no encontrado o desactivado');
+    const h = hoy();
     const fila = await trx
       .insertInto('personalizados')
       .values({
         socioId: a.socioId,
         entrenadorId: a.entrenadorId,
         ventaId: null,
-        fechaInicio: a.fechaInicio,
-        fechaFin: a.fechaFin,
-        tipoDuracion: 'meses',
+        fechaInicio: h,
+        fechaFin: h,
+        tipoDuracion: 'semanas',
         cantidad: 1,
         precio: 0,
         moneda: e.personalizadoMoneda,
@@ -499,15 +389,14 @@ export async function personalizadoSinCobro(a: { socioId: string; entrenadorId: 
   });
 }
 
-/** Corregir las fechas de un personalizado. No toca lo cobrado ni lo que le toca al entrenador. */
-export async function editarFechasPersonalizado(id: number, fechaInicio: string, fechaFin: string) {
-  if (fechaFin < fechaInicio) throw badRequest('La fecha de vencimiento no puede ser antes del inicio');
-  const p = await db.selectFrom('personalizados').select(['id', 'socioId', 'entrenadorId', 'estado', 'fechaInicio', 'fechaFin']).where('id', '=', id).executeTakeFirst();
-  if (!p) throw notFound('Personalizado no encontrado');
-  if (p.estado !== 'activa') throw badRequest('Ese personalizado está anulado');
-  if (p.fechaInicio === fechaInicio && p.fechaFin === fechaFin) throw badRequest('No cambiaste nada');
-  await db.updateTable('personalizados').set({ fechaInicio, fechaFin }).where('id', '=', id).execute();
-  return { antes: { fechaInicio: p.fechaInicio, fechaFin: p.fechaFin }, socioId: p.socioId, entrenadorId: p.entrenadorId };
+/** Quitarle un personalizado registrado SIN cobro (se puso por error). Los cobrados se anulan con su ticket. */
+export async function quitarSinCobro(id: number) {
+  const p = await db.selectFrom('personalizados').select(['id', 'socioId', 'entrenadorId', 'ventaId', 'estado', 'entrenadorPagoId']).where('id', '=', id).executeTakeFirst();
+  if (!p || p.estado !== 'activa') throw notFound('Personalizado no encontrado');
+  if (p.ventaId) throw badRequest('Ese personalizado se cobró en caja: para quitarlo anula su ticket');
+  if (p.entrenadorPagoId) throw badRequest('Ese personalizado ya entró en la liquidación del entrenador');
+  await db.updateTable('personalizados').set({ estado: 'anulada' }).where('id', '=', id).execute();
+  return { socioId: p.socioId, entrenadorId: p.entrenadorId };
 }
 
 /**
@@ -560,13 +449,12 @@ export async function cambiarEntrenadorPersonalizado(a: { id: number; entrenador
 }
 
 /**
- * Corregir lo que se cobró de un personalizado (ej. la cajera marcó "mes" y pagaron la semana).
- * Cambia el periodo, el precio y las fechas, y ajusta el ticket y su pago para que el cierre
- * de caja y lo que le toca al entrenador queden con lo que de verdad se cobró.
+ * Corregir lo que se cobró de un personalizado (ej. la cajera marcó el precio que no era).
+ * Cambia el precio y ajusta el ticket y su pago para que lo apartado y lo que le toca
+ * al entrenador queden con lo que de verdad se cobró.
  * Solo si todavía no se le pagó al entrenador y el ticket se pagó con un solo pago, sin vuelto.
  */
-export async function corregirCobroPersonalizado(a: { id: number; periodo: PeriodoPersonalizado; cantidad: number; precio: number; fechaInicio: string; fechaFin: string; usuarioId: string; motivo: string }) {
-  if (a.fechaFin < a.fechaInicio) throw badRequest('La fecha de vencimiento no puede ser antes del inicio');
+export async function corregirCobroPersonalizado(a: { id: number; precio: number; usuarioId: string; motivo: string }) {
   return db.transaction().execute(async (trx) => {
     const p = await trx
       .selectFrom('personalizados as p')
@@ -577,7 +465,7 @@ export async function corregirCobroPersonalizado(a: { id: number; periodo: Perio
       .executeTakeFirst();
     if (!p) throw notFound('Personalizado no encontrado');
     if (p.estado !== 'activa') throw badRequest('Ese personalizado está anulado');
-    if (!p.ventaId) throw badRequest('Ese personalizado se registró sin cobro: solo se le pueden cambiar las fechas');
+    if (!p.ventaId) throw badRequest('Ese personalizado se registró sin cobro: no tiene precio que corregir');
     if (p.entrenadorPagoId) {
       throw conflict(`Ese personalizado ya entró en la liquidación #${p.entrenadorPagoId} a ${p.entrenador}. Anula primero esa liquidación en Pagos, corrige el cobro y vuelve a liquidar.`);
     }
@@ -598,8 +486,7 @@ export async function corregirCobroPersonalizado(a: { id: number; periodo: Perio
     const nuevoPago = redondear(Number(pago.montoMoneda) + diferencia, p.moneda);
     if (nuevoPago <= 0) throw badRequest('Con ese precio el ticket quedaría en cero: mejor anúlalo');
     const t = (v.tasas as Tasas | null) ?? (await getTasas());
-    const duracion = describirDuracion({ tipoDuracion: a.periodo, cantidad: a.cantidad });
-    const descripcion = `${item.descripcion.replace(/\(\d+ (semanas?|mes(es)?)\)/, `(${duracion})`)}${item.descripcion.includes('corregido') ? '' : ' · corregido'}`;
+    const descripcion = `${item.descripcion}${item.descripcion.includes('corregido') ? '' : ' · corregido'}`;
     await trx
       .updateTable('ventaItems')
       .set({ descripcion, cantidad: 1, precioUnitario: precio, subtotal: precio, subtotalRef: redondear(convertir(precio, p.moneda, MONEDA_REF, t), MONEDA_REF) })
@@ -623,7 +510,7 @@ export async function corregirCobroPersonalizado(a: { id: number; periodo: Perio
     const montoEntrenador = redondear((precio * Number(p.comisionPct)) / 100, p.moneda);
     await trx
       .updateTable('personalizados')
-      .set({ tipoDuracion: a.periodo, cantidad: a.cantidad, precio, montoEntrenador, fechaInicio: a.fechaInicio, fechaFin: a.fechaFin })
+      .set({ precio, montoEntrenador })
       .where('id', '=', p.id)
       .execute();
     await trx
@@ -635,8 +522,8 @@ export async function corregirCobroPersonalizado(a: { id: number; periodo: Perio
           personalizadoId: p.id,
           ticket: v.numero,
           motivo: a.motivo,
-          antes: { periodo: p.tipoDuracion, cantidad: p.cantidad, precio: Number(p.precio), pago: Number(pago.montoMoneda), fechaInicio: p.fechaInicio, fechaFin: p.fechaFin },
-          despues: { periodo: a.periodo, cantidad: a.cantidad, precio, pago: nuevoPago, fechaInicio: a.fechaInicio, fechaFin: a.fechaFin },
+          antes: { precio: Number(p.precio), pago: Number(pago.montoMoneda) },
+          despues: { precio, pago: nuevoPago },
           moneda: p.moneda,
         }),
       })
@@ -649,8 +536,9 @@ export async function corregirCobroPersonalizado(a: { id: number; periodo: Perio
 
 /**
  * Personalizados del entrenador aún no liquidados hasta la fecha de corte.
- *  • listos: el cliente pagó completo → entran a su pago.
+ *  • listos: el cliente pagó completo → entran a su pago (y al cliente se le quita el personalizado).
  *  • retenidos: el cliente quedó debiendo → entran cuando termine de pagar.
+ * Los registrados sin cobro entran con 0: así también se cierran cuando el entrenador cobra.
  */
 export async function porLiquidar(dbx: Db, entrenadorIds: string[], hasta: string, monedaPago: (id: string) => Moneda, t: Tasas, bloquear = false) {
   if (!entrenadorIds.length) return new Map<string, ReturnType<typeof vacio>>();
@@ -676,8 +564,6 @@ export async function porLiquidar(dbx: Db, entrenadorIds: string[], hasta: strin
     .where('p.entrenadorId', 'in', entrenadorIds)
     .where('p.estado', '=', 'activa')
     .where('p.entrenadorPagoId', 'is', null)
-    // Los registrados sin cobro no generan pago al entrenador
-    .where('p.ventaId', 'is not', null)
     .where(sql`p.creado_en::date`, '<=', hasta)
     // Lo cobrado antes de la fecha de corte ya se les pagó por fuera
     .$if(!!pagosDesde, (qb) => qb.where(sql`(p.creado_en at time zone 'America/Caracas')::date`, '>=', pagosDesde))
@@ -695,8 +581,8 @@ export async function porLiquidar(dbx: Db, entrenadorIds: string[], hasta: strin
       cliente: p.cliente,
       ticket: p.ticket,
       fecha: p.creadoEn,
-      periodo: `${p.fechaInicio} → ${p.fechaFin}`,
-      cobradoTexto: fmt(Number(p.precio), p.moneda),
+      periodo: diaMes(new Date(p.creadoEn).toISOString().slice(0, 10)),
+      cobradoTexto: p.ticket === null ? 'Sin cobro' : fmt(Number(p.precio), p.moneda),
       comision: Number(p.comisionPct),
       leTocaTexto: fmt(Number(p.montoEntrenador), p.moneda),
       enPago: redondear(enPago, m),

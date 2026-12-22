@@ -1,4 +1,4 @@
-// Ajustes de la administración: editar membresía (fechas/plan) y personalizados sin cobro / editar fechas.
+// Ajustes de la administración: editar membresía (fechas/plan) y personalizados sin cobro (registrar / quitar).
 // Nada de esto pasa por caja. Corre contra PRUEBAS (puerto 5051, BD merkgusto_test) → node scripts/e2e-ajustes.mjs
 const B = process.env.E2E_URL ?? 'http://localhost:5051/api';
 let ok = 0;
@@ -81,28 +81,28 @@ check((await call('PUT', `/socios/${beto.id}/entrenador`, { entrenadorId: ent.id
 let pz = (await call('GET', '/personalizados', null, C)).j;
 check(pz.filas.some((f) => f.socioId === beto.id && f.estado === 'sin_pago'), 'Beto aparece en "Sin pagar"');
 
-const sc = { socioId: beto.id, entrenadorId: ent.id, fechaInicio: hoy, fechaFin: sumarDias(hoy, 29), motivo: 'pagó al entrenador antes del sistema' };
+const sc = { socioId: beto.id, entrenadorId: ent.id, motivo: 'pagó al entrenador antes del sistema' };
 check((await call('POST', '/personalizados/sin-cobro', sc, C)).s === 403, 'la recepción NO puede registrar sin cobro');
 const antesPz = (await call('GET', '/personalizados', null, D)).j;
 const r = await call('POST', '/personalizados/sin-cobro', sc, A);
 check(r.s === 201, 'la administración lo registra sin cobro', r.j);
 pz = (await call('GET', '/personalizados', null, D)).j;
 const fb = pz.filas.find((f) => f.socioId === beto.id);
-check(fb?.estado === 'al_dia' && fb.hasta === sc.fechaFin && fb.ultimoPago?.sinCobro && fb.ultimo?.id === r.j.id, 'Beto queda al día hasta la fecha puesta, marcado sin cobro', fb);
+check(fb?.estado === 'pagado' && fb.pendientes[0]?.sinCobro && fb.pendientes[0].id === r.j.id, 'Beto queda como pagado (sin fecha), marcado sin cobro', fb);
 check(pz.totales.cobradoMesTexto === antesPz.totales.cobradoMesTexto && pz.totales.clientesMes === antesPz.totales.clientesMes, 'no suma a lo cobrado del mes', [antesPz.totales, pz.totales]);
 const reE = pz.entrenadores.find((e) => e.id === ent.id);
 const reA = antesPz.entrenadores.find((e) => e.id === ent.id);
 check(reE.porPagarTexto === reA.porPagarTexto, 'no le genera pago al entrenador', [reA.porPagarTexto, reE.porPagarTexto]);
 check((await ventasTurno()) === antesTurno, 'la caja sigue igual');
 
-console.log('\n── Editar fechas del personalizado');
-const ep = { fechaInicio: sumarDias(hoy, 2), fechaFin: sumarDias(hoy, 40), motivo: 'empezó después' };
-check((await call('PUT', `/personalizados/${r.j.id}`, ep, C)).s === 403, 'la recepción NO puede editar');
-check((await call('PUT', `/personalizados/${r.j.id}`, ep, D)).s === 200, 'el dueño corrige las fechas');
-const fb2 = (await call('GET', '/personalizados', null, D)).j.filas.find((f) => f.socioId === beto.id);
-check(fb2.estado === 'por_empezar' && fb2.hasta === ep.fechaFin, 'el estado se recalcula (pagado desde pasado mañana)', fb2);
 const sd = (await call('GET', `/socios/${beto.id}`, null, C)).j;
-check(sd.personalizados?.[0]?.sinCobro === true && sd.personalizados[0].ultimo?.fechaFin === ep.fechaFin, 'la ficha del cliente lo muestra', sd.personalizados);
+check(sd.personalizados?.[0]?.estado === 'pagado' && sd.personalizados[0].pendientes[0]?.sinCobro === true, 'la ficha del cliente lo muestra', sd.personalizados);
+
+console.log('\n── Quitar el registrado por error');
+check((await call('POST', `/personalizados/${r.j.id}/quitar`, { motivo: 'era otro cliente' }, C)).s === 403, 'la recepción NO puede quitarlo');
+check((await call('POST', `/personalizados/${r.j.id}/quitar`, { motivo: 'era otro cliente' }, D)).s === 200, 'el dueño lo quita');
+const fb2 = (await call('GET', '/personalizados', null, D)).j.filas.find((f) => f.socioId === beto.id);
+check(fb2?.estado === 'sin_pago', 'Beto vuelve a "sin pagar"', fb2);
 const coach = (await call('GET', '/personalizados?entrenadorId=' + ent.id, null, C)).j;
 check(!('totales' in coach) || coach.totales === null, 'la recepción sigue sin ver totales de dinero');
 

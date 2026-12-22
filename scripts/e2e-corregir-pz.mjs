@@ -1,4 +1,4 @@
-// Corregir el cobro de un personalizado (marcaron "mes" y pagaron la semana).
+// Corregir el cobro de un personalizado (marcaron el precio del mes y pagaron el de la semana).
 // → node scripts/e2e-corregir-pz.mjs
 const B = process.env.E2E_URL ?? 'http://localhost:5051/api';
 let ok = 0;
@@ -40,18 +40,18 @@ const efe = async () => (await call('GET', `/caja/turnos/${turno.id}`, null, D))
 const antes = await efe();
 
 console.log('\n── Solo administración');
-const body = { periodo: 'semanas', cantidad: 1, precio: 25000, fechaInicio: '2026-12-21', fechaFin: '2026-12-25', motivo: 'pagó la semana y se marcó el mes' };
+const body = { precio: 25000, motivo: 'pagó la semana y se marcó el mes' };
 check((await call('PUT', `/personalizados/${x1.id}/cobro`, body, C)).s === 403, 'la cajera no puede corregirlo');
 
 console.log('\n── Se corrige a semana');
 const r = await call('PUT', `/personalizados/${x1.id}/cobro`, body, D);
 check(r.s === 200 && r.j.diferencia === -75000, 'corregido: 75.000 menos', r.j);
 const x2 = (await ficha(s1.id)).periodos[0];
-check(x2.tipoDuracion === 'semanas' && x2.precio === 25000 && x2.fechaInicio === '2026-12-21' && x2.fechaFin === '2026-12-25', 'el personalizado queda por semana, 25.000, del 21 al 25', x2);
+check(x2.precio === 25000 && !('fechaFin' in x2), 'el personalizado queda en 25.000 (sin fechas)', x2);
 const despues = await efe();
-check(antes.cobrado - despues.cobrado === 75000 && antes.esperado - despues.esperado === 75000, 'el cierre de caja espera 75.000 menos en efectivo', { antes, despues });
+check(antes.cobrado - despues.cobrado === 75000 && antes.personalizados - despues.personalizados === 75000 && antes.esperado === despues.esperado, 'lo apartado para el entrenador baja 75.000; el cuadre de la caja no cambia (no lo cuenta)', { antes, despues });
 const tk = (await call('GET', `/caja/turnos/${turno.id}`, null, D)).j.ventas.find((v) => v.numero === v1.j.numero);
-check(Number(tk.totalRef) === 25000 && tk.items[0].descripcion.includes('1 semana') && tk.items[0].descripcion.includes('corregido'), 'el ticket queda en 25.000 y dice "1 semana · corregido"', tk);
+check(Number(tk.totalRef) === 25000 && tk.items[0].descripcion.includes('corregido'), 'el ticket queda en 25.000 y dice "corregido"', tk);
 const nom = (await call('GET', `/entrenadores/nomina?desde=${hoy}&hasta=${hoy}`, null, D)).j.find((n) => n.id === ent.id);
 check(nom.personalizados.monto === 25000, 'al entrenador le toca 25.000, no 100.000', nom.personalizados);
 
@@ -71,7 +71,7 @@ check(tras.s === 200, 'anulada la liquidación, ya se puede corregir', tras.j);
 console.log('\n── Avisos de cambios');
 const av = (await call('GET', '/avisos', null, D)).j;
 const avCobro = av.find((x) => x.accion === 'personalizado.cobro_corregido' && x.cliente?.includes(`Leila Cz ${sfx}`));
-check(avCobro && /Antes: 1 mes por COP 100\.000/.test(avCobro.detalle) && /Ahora: 1 semana por COP 25\.000/.test(avCobro.detalle) && avCobro.motivo === body.motivo, 'administración ve el aviso del cobro corregido (antes, ahora y motivo)', avCobro);
+check(avCobro && /Antes: COP 100\.000/.test(avCobro.detalle) && /Ahora: COP 25\.000/.test(avCobro.detalle) && avCobro.motivo === body.motivo, 'administración ve el aviso del cobro corregido (antes, ahora y motivo)', avCobro);
 check(av.some((x) => x.accion === 'entrenador.pago_anulado' && x.entrenador === `Yusep ${sfx}` && /125\.000/.test(x.titulo)), 'y el de la liquidación anulada con su monto');
 check((await call('GET', '/avisos', null, C)).s === 403, 'la cajera no ve los avisos de administración');
 await call('PUT', `/entrenadores/${ent.id}/acceso`, { usuario: `yz${sfx}`, password: 'clave123' }, D);

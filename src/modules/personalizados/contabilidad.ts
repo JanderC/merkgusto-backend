@@ -5,8 +5,9 @@
  *  • Vendido: el subtotal de los renglones de personalizado.
  *  • Cobrado: la misma proporción de lo que se pagó del ticket, más la parte de personalizado
  *    de los abonos a deudas que venían de un ticket con personalizado.
- * El efectivo sí pasa por la caja (la cajera lo entrega en su cierre) y luego se le entrega al
- * entrenador con la categoría "Entrega de personalizados", que tampoco es gasto del gimnasio.
+ * Desde los turnos con `pz_aparte` el dinero de personalizado se aparta (sobre del entrenador) y no
+ * entra al cuadre de la caja; se le entrega al entrenador cuando cobra, con la categoría
+ * "Entrega de personalizados", que tampoco es gasto del gimnasio.
  */
 import { sql } from 'kysely';
 
@@ -28,3 +29,23 @@ export const pzCobrado = sql<number>`(
       where ai.venta_id = v.id and ai.tipo = 'abono'
     ), 0)
 )`;
+
+// Solo personalizados (sin la parte de los profesores de clases) de la venta con ese alias
+const pzSoloDe = (alias: string) =>
+  sql<number>`coalesce((select sum(pi.subtotal_ref) from venta_items pi where pi.venta_id = ${sql.ref(`${alias}.id`)} and pi.tipo = 'personalizado'), 0)`;
+
+/**
+ * Parte del ticket `v` que se APARTA para los entrenadores (sobre del personalizado), de 0 a 1.
+ * Cuenta los personalizados del ticket y la parte de personalizado de sus abonos a deudas.
+ * Multiplicada por cada pago del ticket da lo que de ese pago no entra al cuadre de la caja.
+ */
+export const pzParteApartada = sql<number>`coalesce((
+  ${pzSoloDe('v')}
+  + coalesce((
+      select sum(ai.subtotal_ref * ${pzSoloDe('o')} / nullif(o.total_ref, 0))
+      from venta_items ai
+      join deudas d on d.id = ai.referencia_id
+      join ventas o on o.id = d.venta_id
+      where ai.venta_id = v.id and ai.tipo = 'abono'
+    ), 0)
+) / nullif(v.total_ref, 0), 0)`;

@@ -2,7 +2,8 @@
  * CIERRE DEL DÍA EN UNA SOLA HOJA: todos los turnos del día juntos, como la hoja del supermercado.
  *  • Una fila por método y moneda (pago móvil, débito, efectivo $, Bancolombia, pesos…):
  *    fondo, cobrado, vueltos, ingresos, gastos, lo esperado, lo que entregaron y si sobró o faltó.
- *  • Lo vendido por línea (membresías, personalizados, clases, productos, abonos).
+ *  • Lo vendido por línea (membresías, clases, productos, abonos).
+ *  • Los personalizados NO entran: su dinero se aparta para los entrenadores; solo sale un aviso de cuánto es.
  *  • Los gastos y entradas de caja del día, y lo que pagó administración por fuera de la caja.
  *  • Cada cajera con su turno y su resultado.
  * Entran los turnos que se cerraron ese día y los que siguen abiertos (como el reporte diario).
@@ -13,7 +14,7 @@ import { fmt, INFO, MONEDA_REF, MONEDAS, redondear } from '../../lib/monedas.js'
 import type { Moneda } from '../../db/types.js';
 import { fechaLarga, horaCorta } from '../../lib/util.js';
 import { getConfig, getTasas } from '../configuracion/config.service.js';
-import { resumenTurnos } from './caja.service.js';
+import { resumenTurnos, sobresPersonalizados } from './caja.service.js';
 
 const r = (n: unknown) => redondear(Number(n ?? 0), MONEDA_REF);
 
@@ -26,6 +27,8 @@ export interface FilaDia {
   vueltos: number;
   ingresos: number;
   egresos: number;
+  /** Personalizados apartados (no entran a lo esperado) */
+  personalizados: number;
   esperado: number;
   /** Solo de turnos cerrados */
   declarado: number;
@@ -95,12 +98,13 @@ export async function cierreDelDia(fecha: string) {
       const k = `${m.metodo}|${m.moneda}`;
       const f =
         filas.get(k) ??
-        ({ metodo: m.metodo, nombre: m.nombre, moneda: m.moneda, fondo: 0, cobrado: 0, vueltos: 0, ingresos: 0, egresos: 0, esperado: 0, declarado: 0, diferencia: 0, diferenciaRef: 0, pendiente: 0 } as FilaDia);
+        ({ metodo: m.metodo, nombre: m.nombre, moneda: m.moneda, fondo: 0, cobrado: 0, vueltos: 0, ingresos: 0, egresos: 0, personalizados: 0, esperado: 0, declarado: 0, diferencia: 0, diferenciaRef: 0, pendiente: 0 } as FilaDia);
       f.fondo += m.fondo;
       f.cobrado += m.cobrado;
       f.vueltos += m.vueltos;
       f.ingresos += Number(m.ingresos);
       f.egresos += Number(m.egresos);
+      f.personalizados += m.personalizados;
       f.esperado += m.esperado;
       if (cerrado) {
         f.declarado += m.declarado;
@@ -114,7 +118,7 @@ export async function cierreDelDia(fecha: string) {
   const metodosDia = [...filas.values()]
     .map((f) => {
       const red = (n: number) => redondear(n, f.moneda);
-      return { ...f, fondo: red(f.fondo), cobrado: red(f.cobrado), vueltos: red(f.vueltos), ingresos: red(f.ingresos), egresos: red(f.egresos), esperado: red(f.esperado), declarado: red(f.declarado), diferencia: red(f.diferencia), diferenciaRef: r(f.diferenciaRef), pendiente: red(f.pendiente) };
+      return { ...f, fondo: red(f.fondo), cobrado: red(f.cobrado), vueltos: red(f.vueltos), ingresos: red(f.ingresos), egresos: red(f.egresos), personalizados: red(f.personalizados), esperado: red(f.esperado), declarado: red(f.declarado), diferencia: red(f.diferencia), diferenciaRef: r(f.diferenciaRef), pendiente: red(f.pendiente) };
     })
     .sort((a, b) => (orden.get(a.metodo) ?? 99) - (orden.get(b.metodo) ?? 99) || MONEDAS.indexOf(a.moneda) - MONEDAS.indexOf(b.moneda));
 
@@ -128,6 +132,18 @@ export async function cierreDelDia(fecha: string) {
   const cerrados = turnos.filter((t) => t.estado !== 'abierto');
   const abiertos = turnos.filter((t) => t.estado === 'abierto');
   const declaradoRef = r(cerrados.reduce((s, t) => s + t.totalDeclaradoRef, 0));
+  // Personalizados: aparte, solo como aviso (su dinero es de los entrenadores)
+  const lineaPz = lineas.find((l) => l.tipo === 'personalizado');
+  const pzVendidoRef = r(lineaPz?.monto);
+  const pzApartadoRef = r(turnos.reduce((s, t) => s + t.personalizadosRef, 0));
+  const personalizados = {
+    cantidad: Number(lineaPz?.cantidad ?? 0),
+    vendidoRef: pzVendidoRef,
+    apartadoRef: pzApartadoRef,
+    porMetodo: metodosDia.filter((f) => f.personalizados).map((f) => ({ nombre: f.nombre, moneda: f.moneda, monto: f.personalizados })),
+    /** Lo apartado para cada entrenador (sobres) */
+    sobres: await sobresPersonalizados(turnos.filter((t) => t.pzAparte).map((t) => t.id)),
+  };
   const diferenciaRef = r(cerrados.reduce((s, t) => s + t.diferencia, 0));
   const mov = (m: (typeof movs)[number] | (typeof fuera)[number]) => ({
     id: m.id,
@@ -166,15 +182,17 @@ export async function cierreDelDia(fecha: string) {
     metodos: metodosDia,
     porMoneda,
     ventas: {
-      vendidoRef: r(turnos.reduce((s, t) => s + t.totalVendidoRef, 0)),
-      cobradoRef: r(turnos.reduce((s, t) => s + t.cobradoRef, 0)),
+      vendidoRef: r(turnos.reduce((s, t) => s + t.totalVendidoRef, 0) - pzVendidoRef),
+      cobradoRef: r(turnos.reduce((s, t) => s + t.cobradoRef - t.personalizadosRef, 0)),
       fiadoRef: r(turnos.reduce((s, t) => s + t.fiadoRef, 0)),
       operaciones: turnos.reduce((s, t) => s + t.operaciones, 0),
       anuladas: turnos.reduce((s, t) => s + t.anuladas, 0),
       lineas: lineas
+        .filter((l) => l.tipo !== 'personalizado')
         .map((l) => ({ tipo: l.tipo, nombre: LINEAS[l.tipo] ?? l.tipo, cantidad: Number(l.cantidad), monto: r(l.monto) }))
         .sort((a, b) => b.monto - a.monto),
     },
+    personalizados,
     gastos: movs.filter((m) => m.tipo === 'egreso').map(mov),
     ingresos: movs.filter((m) => m.tipo === 'ingreso').map(mov),
     fueraDeCaja: fuera.map(mov),
@@ -205,6 +223,7 @@ export async function textoCierreDia(fecha: string) {
     '',
     `💰 Vendido: *${f(c.ventas.vendidoRef)}* en ${c.ventas.operaciones} venta(s)${c.ventas.fiadoRef > 0 ? ` · fiado ${f(c.ventas.fiadoRef)}` : ''}`,
     ...c.ventas.lineas.map((l) => `   • ${l.nombre}: ${f(l.monto)}`),
+    c.personalizados.cantidad ? `🤝 Personalizados: ${f(c.personalizados.vendidoRef)} (${c.personalizados.cantidad}) · apartados para los entrenadores, *no entran en el cierre*` : null,
     '',
     '💳 *Por método* (esperado → entregado)',
     ...c.metodos.map((m) => `   • ${m.nombre} ${INFO[m.moneda].simbolo}: ${fmt(m.esperado - m.pendiente, m.moneda)} → ${fmt(m.declarado, m.moneda)} ${dif(m.diferencia, m.moneda)}${m.pendiente ? ` · abierto ${fmt(m.pendiente, m.moneda)}` : ''}`),

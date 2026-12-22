@@ -67,7 +67,7 @@ posRouter.get(
         .selectFrom('entrenadores')
         .select(['id', 'nombre', 'apellido', 'especialidad', 'personalizadoPrecio', 'personalizadoSemanal', 'personalizadoMoneda', 'personalizadoTarifas', sql<boolean>`foto is not null`.as('tieneFoto')])
         .where('activo', '=', true)
-        .where('personalizadoPrecio', '>', 0 as never)
+        .where((eb) => eb.or([eb('personalizadoPrecio', '>', 0 as never), eb('personalizadoSemanal', '>', 0 as never)]))
         .orderBy('nombre')
         .execute(),
     ]);
@@ -163,7 +163,8 @@ const itemSchema = z.discriminatedUnion('tipo', [
   z.object({ tipo: z.literal('producto'), id: z.number().int().positive(), cantidad: z.number().int().min(1).max(500) }),
   z.object({ tipo: z.literal('abono'), deudaId: z.number().int().positive(), monto: z.number().positive().max(1e12) }),
   z.object({ tipo: z.literal('clase'), claseId: z.number().int().positive(), cantidad: z.number().int().min(1).max(50).optional() }),
-  z.object({ tipo: z.literal('personalizado'), entrenadorId: z.string().uuid(), periodo: z.enum(['meses', 'semanas']), cantidad: z.number().int().min(1).max(12), desde: z.enum(['continuar', 'hoy']).optional(), precioEspecial: z.number().positive().max(1e12).nullable().optional() }),
+  // Sin fechas: uno de los precios del entrenador (periodo/cantidad quedan por compatibilidad con la caja anterior)
+  z.object({ tipo: z.literal('personalizado'), entrenadorId: z.string().uuid(), precio: z.number().positive().max(1e12).optional(), periodo: z.enum(['meses', 'semanas']).optional(), cantidad: z.number().int().min(1).max(12).optional(), precioEspecial: z.number().positive().max(1e12).nullable().optional() }),
 ]);
 
 const ventaSchema = z.object({

@@ -52,7 +52,7 @@ check(directo.s === 400, 'no se puede meter como gasto normal con esa categoría
 console.log('\n── Sale del cierre de la cajera');
 const t = (await call('GET', `/caja/turnos/${turno.id}`, null, D)).j;
 const efe = (t.metodos ?? t.turno?.metodos ?? []).find((f) => f.metodo === 'efectivo' && f.moneda === 'COP');
-check(efe && efe.egresos >= 50000 && efe.esperado === efe.cobrado - efe.vueltos + efe.ingresos - efe.egresos + efe.fondo, 'el efectivo esperado de su caja ya descuenta los 50.000', efe);
+check(efe && efe.egresos >= 50000 && efe.esperado === efe.cobrado - efe.vueltos + efe.ingresos - efe.egresos + efe.fondo - (efe.personalizados ?? 0), 'el efectivo esperado de su caja ya descuenta los 50.000', efe);
 const movs = t.movimientos ?? [];
 check(movs.some((m) => m.categoria === 'Pago a entrenador' && /Rolando/.test(m.concepto)), 'aparece en los movimientos del turno como "Pago a entrenador"', movs.slice(0, 3));
 

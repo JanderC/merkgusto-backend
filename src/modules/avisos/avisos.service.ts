@@ -16,6 +16,7 @@ export const ACCIONES_AVISO = [
   'personalizado.editado',
   'personalizado.entrenador_cambiado',
   'personalizado.sin_cobro',
+  'personalizado.quitado',
   'entrenador.pago',
   'entrenador.pago_anulado',
   'entrenador.pago_ajustado',
@@ -68,7 +69,9 @@ function texto(f: Fila, quien?: string) {
     case 'personalizado.cobro_corregido':
       return {
         titulo: `Se corrigió el cobro del personalizado${cli}${con}`,
-        detalle: `Antes: ${periodo(a.periodo, a.cantidad)} por ${dinero(a.precio, d.moneda)}. Ahora: ${periodo(b.periodo, b.cantidad)} por ${dinero(b.precio, d.moneda)}, del ${dia(b.fechaInicio)} al ${dia(b.fechaFin)}${d.ticket ? ` · ticket #${s(d.ticket)}` : ''}`,
+        detalle: b.periodo
+          ? `Antes: ${periodo(a.periodo, a.cantidad)} por ${dinero(a.precio, d.moneda)}. Ahora: ${periodo(b.periodo, b.cantidad)} por ${dinero(b.precio, d.moneda)}, del ${dia(b.fechaInicio)} al ${dia(b.fechaFin)}${d.ticket ? ` · ticket #${s(d.ticket)}` : ''}`
+          : `Antes: ${dinero(a.precio, d.moneda)}. Ahora: ${dinero(b.precio, d.moneda)}${d.ticket ? ` · ticket #${s(d.ticket)}` : ''}`,
         motivo,
       };
     case 'personalizado.editado':
@@ -80,7 +83,9 @@ function texto(f: Fila, quien?: string) {
           : { titulo: `Se quitó de tu lista el personalizado${cli}`, detalle: `Era de ${s(d.despues)}`, motivo }
         : { titulo: `Se cambió el entrenador del personalizado${cli}`, detalle: `${s(d.antes)} → ${s(d.despues)}`, motivo };
     case 'personalizado.sin_cobro':
-      return { titulo: `Se registró un personalizado sin cobro${cli}${con}`, detalle: `Del ${dia(d.fechaInicio)} al ${dia(d.fechaFin)}`, motivo };
+      return { titulo: `Se registró un personalizado sin cobro${cli}${con}`, detalle: d.fechaInicio ? `Del ${dia(d.fechaInicio)} al ${dia(d.fechaFin)}` : 'Queda como pagado hasta tu próximo cobro', motivo };
+    case 'personalizado.quitado':
+      return { titulo: `Se quitó un personalizado sin cobro${cli}${con}`, detalle: 'Se había registrado por error', motivo };
     case 'entrenador.pago':
       return { titulo: paraEntrenador ? 'Se registró tu pago' : `Se le pagó a ${f.entrenador ?? 'un entrenador'}`, detalle: dinero(d.total, d.moneda), motivo: null };
     case 'entrenador.pago_anulado':

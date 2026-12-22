@@ -29,6 +29,7 @@ import { crearMembresias, describirDuracion, type DesdeRenovacion } from '../mem
 import { moverStock } from '../inventario/kardex.js';
 import { anularClasesDeVenta, inscribirPagado, prepararClase } from '../clases/clases-cobro.js';
 import { anularPersonalizadosDeVenta, crearPersonalizado, prepararPersonalizado, type ItemPersonalizado } from '../personalizados/personalizados.service.js';
+import { pzParteApartada } from '../personalizados/contabilidad.js';
 import { getTasas } from '../tasas/tasas.service.js';
 
 export type ItemVentaInput =
@@ -133,7 +134,7 @@ export async function registrarVenta(
           moneda: pz.moneda,
           precioUnitario: pz.precio,
           subtotal: pz.precio,
-          datos: { entrenadorId: pz.entrenador.id, entrenador: pz.nombre, periodo: it.periodo, cantidad: it.cantidad, inicio: pz.inicio, fin: pz.fin, comision: pz.comision, unitario: pz.unitario, especial: pz.especial },
+          datos: { entrenadorId: pz.entrenador.id, entrenador: pz.nombre, comision: pz.comision, apartar: true },
         });
       } else if (it.tipo === 'membresia') {
         const p = await trx.selectFrom('planes').selectAll().where('id', '=', it.id).executeTakeFirst();
@@ -341,12 +342,12 @@ export async function registrarVenta(
       const c = await crearMembresias(trx, { socioIds: mp.socios, planId: mp.planId, ventaId: venta.id, precio: l.subtotal, moneda: l.moneda, desde: mp.desde, inicio: mp.inicio });
       membresias.push({ socioIds: mp.socios, inicio: c.inicio, fin: c.fin, plan: c.plan.nombre });
     }
-    // Entrenamiento personalizado: periodo pagado y cliente asignado al entrenador
-    const personalizadosHechos: Array<{ entrenador: string; inicio: string; fin: string }> = [];
+    // Entrenamiento personalizado: queda pagado (sin fechas) y el cliente asignado al entrenador
+    const personalizadosHechos: Array<{ entrenador: string; precioTexto: string }> = [];
     for (const pz of personalizados) {
-      const id = await crearPersonalizado(trx, { ...pz.datos, socioId: input.socioId!, ventaId: venta.id, periodo: pz.item.periodo, cantidad: pz.item.cantidad, usuarioId: cajeroId });
+      const id = await crearPersonalizado(trx, { ...pz.datos, socioId: input.socioId!, ventaId: venta.id, usuarioId: cajeroId });
       await trx.updateTable('ventaItems').set({ referenciaId: id }).where('id', '=', itemsGuardados[pz.idx]!.id).execute();
-      personalizadosHechos.push({ entrenador: pz.datos.nombre, inicio: pz.datos.inicio, fin: pz.datos.fin });
+      personalizadosHechos.push({ entrenador: pz.datos.nombre, precioTexto: fmt(pz.datos.precio, pz.datos.moneda) });
     }
     // Clases pagadas: queda inscrito con su ticket
     for (const cl of clases) await inscribirPagado(trx, { claseId: cl.clase.id, socioId: input.socioId, ventaId: venta.id, usuarioId: cajeroId, inscripcionId: cl.inscripcionId, entrenadorId: cl.entrenadorId, montoEntrenador: cl.montoEntrenador, moneda: cl.moneda, personas: cl.personas });
@@ -383,7 +384,8 @@ export async function registrarVenta(
     totales: r.totales,
     items: r.lineas.map((l) => ({ descripcion: l.descripcion, cantidad: l.cantidad, precio: fmt(l.subtotal, l.moneda) })),
     membresias: r.membresias.map((m) => ({ plan: m.plan, fechaInicio: m.inicio, fechaFin: m.fin, personas: m.socioIds.length })),
-    personalizados: r.personalizados.map((p) => ({ entrenador: p.entrenador, fechaInicio: p.inicio, fechaFin: p.fin })),
+    // Sin fechas: la cajera aparta ese dinero en el sobre del entrenador (no entra a su cuadre)
+    personalizados: r.personalizados.map((p) => ({ entrenador: p.entrenador, precioTexto: p.precioTexto, apartar: true })),
     clases: r.clases,
     vuelto: r.vuelto ? { moneda: r.vuelto.moneda, monto: r.vuelto.monto, texto: fmt(r.vuelto.monto, r.vuelto.moneda) } : null,
     deuda: r.deuda,
@@ -503,7 +505,52 @@ export async function anularMovimiento(id: number, usuarioId: string, motivo: st
 export async function vistaCiegaTurno(cajeroId: string) {
   const turno = await turnoAbierto(cajeroId);
   if (!turno) return null;
-  return { id: turno.id, numero: turno.numero, abiertoEn: turno.abiertoEn };
+  // Lo único con montos: los sobres de personalizados que ella misma cobró (para apartarlos, no se cuentan)
+  const sobres = turno.pzAparte ? await sobresPersonalizados([turno.id]) : [];
+  return { id: turno.id, numero: turno.numero, abiertoEn: turno.abiertoEn, sobres };
+}
+
+/**
+ * Sobres de personalizados: lo que se apartó para cada entrenador en esos turnos, por método y moneda.
+ * Cuenta sus personalizados y la parte de personalizado de los abonos a deudas.
+ */
+export async function sobresPersonalizados(turnoIds: string[]) {
+  if (!turnoIds.length) return [];
+  const filas = await sql<{ entrenador: string; metodo: string; nombre: string; moneda: Moneda; monto: number; clientes: number }>`
+    with partes as (
+      select v.id as venta_id, pz.entrenador_id, pz.socio_id, pi.subtotal_ref / nullif(v.total_ref, 0) as parte
+      from ventas v
+      join venta_items pi on pi.venta_id = v.id and pi.tipo = 'personalizado'
+      join personalizados pz on pz.id = pi.referencia_id
+      where v.turno_id in (${sql.join(turnoIds)}) and v.estado = 'pagada'
+      union all
+      select v.id, pz.entrenador_id, pz.socio_id, ai.subtotal_ref * pi.subtotal_ref / nullif(o.total_ref, 0) / nullif(v.total_ref, 0)
+      from ventas v
+      join venta_items ai on ai.venta_id = v.id and ai.tipo = 'abono'
+      join deudas d on d.id = ai.referencia_id
+      join ventas o on o.id = d.venta_id
+      join venta_items pi on pi.venta_id = o.id and pi.tipo = 'personalizado'
+      join personalizados pz on pz.id = pi.referencia_id
+      where v.turno_id in (${sql.join(turnoIds)}) and v.estado = 'pagada'
+    )
+    select trim(e.nombre || ' ' || e.apellido) as entrenador, p.metodo, coalesce(m.nombre, p.metodo) as nombre, p.moneda,
+           sum(p.monto_moneda * pa.parte) as monto, count(distinct pa.socio_id)::int as clientes
+    from partes pa
+    join venta_pagos p on p.venta_id = pa.venta_id
+    join entrenadores e on e.id = pa.entrenador_id
+    left join metodos_pago m on m.codigo = p.metodo
+    group by 1, 2, 3, 4
+    order by 1, 2, 4`.execute(db);
+  const por = new Map<string, { entrenador: string; clientes: number; montos: Array<{ metodo: string; nombre: string; moneda: Moneda; monto: number; texto: string }> }>();
+  for (const f of filas.rows) {
+    const monto = redondear(Number(f.monto), f.moneda);
+    if (!monto) continue;
+    const x = por.get(f.entrenador) ?? { entrenador: f.entrenador, clientes: 0, montos: [] };
+    x.clientes = Math.max(x.clientes, Number(f.clientes));
+    x.montos.push({ metodo: f.metodo, nombre: f.nombre, moneda: f.moneda, monto, texto: fmt(monto, f.moneda) });
+    por.set(f.entrenador, x);
+  }
+  return [...por.values()];
 }
 
 export async function cerrarTurno(args: {
@@ -571,6 +618,8 @@ export interface FilaArqueo {
   ingresos: number;
   egresos: number;
   fondo: number;
+  /** Dinero de personalizados apartado para los entrenadores: no entra a lo esperado */
+  personalizados: number;
   esperado: number;
   declarado: number;
   diferencia: number;
@@ -595,6 +644,9 @@ export interface ResumenTurno {
   fiadoRef: number;
   ingresosRef: number;
   egresosRef: number;
+  /** Personalizados cobrados en el turno que se apartaron (no entran al cuadre) */
+  personalizadosRef: number;
+  pzAparte: boolean;
   totalDeclaradoRef: number;
   diferencia: number;
   declaro: boolean;
@@ -606,7 +658,7 @@ export async function resumenTurnos(filtro: { ids?: string[]; desde?: string; ha
   let q = db
     .selectFrom('turnos as t')
     .innerJoin('usuarios as u', 'u.id', 't.cajeroId')
-    .select(['t.id', 't.numero', 't.cajeroId', 'u.nombre as cajero', 't.estado', 't.abiertoEn', 't.cerradoEn', 't.fondo', 't.tasasCierre', 't.notaCajero', 't.notaDueno'])
+    .select(['t.id', 't.numero', 't.cajeroId', 'u.nombre as cajero', 't.estado', 't.abiertoEn', 't.cerradoEn', 't.fondo', 't.tasasCierre', 't.notaCajero', 't.notaDueno', 't.pzAparte'])
     .orderBy('t.abiertoEn', 'desc');
   if (filtro.ids) q = q.where('t.id', 'in', filtro.ids.length ? filtro.ids : ['00000000-0000-0000-0000-000000000000']);
   if (filtro.desde) q = q.where(sql`t.abierto_en::date`, '>=', filtro.desde);
@@ -627,6 +679,9 @@ export async function resumenTurnos(filtro: { ids?: string[]; desde?: string; ha
         'p.moneda',
         sql<number>`coalesce(sum(p.monto_moneda) filter (where not p.es_vuelto), 0)`.as('cobrado'),
         sql<number>`coalesce(-sum(p.monto_moneda) filter (where p.es_vuelto), 0)`.as('vueltos'),
+        // Lo de personalizados se aparta (los vueltos van en negativo, así queda lo neto)
+        sql<number>`coalesce(sum(p.monto_moneda * ${pzParteApartada}), 0)`.as('personalizados'),
+        sql<number>`coalesce(sum(p.monto_ref * ${pzParteApartada}) filter (where not p.es_vuelto), 0) - coalesce(sum(abs(p.monto_ref) * ${pzParteApartada}) filter (where p.es_vuelto), 0)`.as('personalizadosRef'),
       ])
       .where('v.turnoId', 'in', ids)
       .where('v.estado', '=', 'pagada')
@@ -680,7 +735,8 @@ export async function resumenTurnos(filtro: { ids?: string[]; desde?: string; ha
         const ingresos = Number(v?.ingresos ?? 0);
         const egresos = Number(v?.egresos ?? 0);
         const f = m.codigo === 'efectivo' ? Number(fondo[moneda] ?? 0) : 0;
-        const esperado = redondear(cobrado - vueltos + ingresos - egresos + f, moneda);
+        const pz = t.pzAparte ? redondear(Number(p?.personalizados ?? 0), moneda) : 0;
+        const esperado = redondear(cobrado - vueltos + ingresos - egresos + f - pz, moneda);
         const declarado = Number(dec.find((d) => d.metodo === m.codigo && d.moneda === moneda)?.monto ?? 0);
         const diferencia = redondear(declarado - esperado, moneda);
         return {
@@ -692,13 +748,14 @@ export async function resumenTurnos(filtro: { ids?: string[]; desde?: string; ha
           ingresos,
           egresos,
           fondo: f,
+          personalizados: pz,
           esperado,
           declarado,
           diferencia,
           diferenciaRef: redondear(convertir(diferencia, moneda, MONEDA_REF, tasas), MONEDA_REF),
         };
       })
-      .filter((f) => f.esperado || f.declarado || f.cobrado || f.egresos || f.ingresos);
+      .filter((f) => f.esperado || f.declarado || f.cobrado || f.egresos || f.ingresos || f.personalizados);
     const abierto = t.estado === 'abierto';
     return {
       id: t.id,
@@ -718,6 +775,8 @@ export async function resumenTurnos(filtro: { ids?: string[]; desde?: string; ha
       fiadoRef: redondear(Number(c?.vendido ?? 0) - Number(c?.cobrado ?? 0), MONEDA_REF),
       ingresosRef: redondear(mv.reduce((s, x) => s + Number(x.ingresosRef), 0), MONEDA_REF),
       egresosRef: redondear(mv.reduce((s, x) => s + Number(x.egresosRef), 0), MONEDA_REF),
+      personalizadosRef: t.pzAparte ? redondear(pagos.filter((x) => x.turnoId === t.id).reduce((s, x) => s + Number(x.personalizadosRef), 0), MONEDA_REF) : 0,
+      pzAparte: t.pzAparte,
       totalDeclaradoRef: redondear(
         filas.reduce((s, f) => s + convertir(f.declarado, f.moneda, MONEDA_REF, tasas), 0),
         MONEDA_REF,

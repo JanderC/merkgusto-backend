@@ -105,9 +105,13 @@ function describir(accion: string, d: Det, n: Nombres): string {
     case 'conteo.cerrado':
       return `Cerró un conteo físico de inventario`;
     case 'personalizado.precio_especial':
-      return `Puso precio especial de personalizado a ${socio} con ${ent}: ${dinero(d.antes, d.moneda)} → ${dinero(d.ahora, d.moneda)} (${d.periodo === 'semanas' ? 'semana' : 'mes'}; tarifa ${dinero(d.tarifa, d.moneda)})`;
+      return d.tarifa !== undefined
+        ? `Puso precio especial de personalizado a ${socio} con ${ent}: ${dinero(d.antes, d.moneda)} → ${dinero(d.ahora, d.moneda)} (${d.periodo === 'semanas' ? 'semana' : 'mes'}; tarifa ${dinero(d.tarifa, d.moneda)})`
+        : `Cobró personalizado a ${socio} con ${ent} con un precio fuera de sus tarifas: ${dinero(d.ahora, d.moneda)}`;
     case 'personalizado.sin_cobro':
-      return `Registró personalizado SIN COBRO a ${socio} con ${ent}: ${fecha(d.fechaInicio)}–${fecha(d.fechaFin)}${motivo}`;
+      return d.fechaInicio ? `Registró personalizado SIN COBRO a ${socio} con ${ent}: ${fecha(d.fechaInicio)}–${fecha(d.fechaFin)}${motivo}` : `Registró personalizado SIN COBRO a ${socio} con ${ent}${motivo}`;
+    case 'personalizado.quitado':
+      return `Quitó un personalizado sin cobro de ${socio} con ${ent}${motivo}`;
     case 'personalizado.editado':
       return `Cambió las fechas de un personalizado: ${fecha(a.fechaInicio)}–${fecha(a.fechaFin)} → ${fecha(b.fechaInicio)}–${fecha(b.fechaFin)}${motivo}`;
     case 'entrenador.pago':
