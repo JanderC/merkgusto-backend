@@ -7,6 +7,7 @@ import { hoy, round2, sumarDias } from '../../lib/util.js';
 import { resumenTurnos } from '../caja/caja.service.js';
 import { resumenDia } from './resumen.service.js';
 import { rentabilidad } from './rentabilidad.service.js';
+import { rendimiento } from './rendimiento.service.js';
 import type { Moneda } from '../../db/types.js';
 import { convertir, fmt, MONEDA_REF } from '../../lib/monedas.js';
 import { describirDuracion } from '../membresias/membresias.service.js';
@@ -15,6 +16,15 @@ import { getTasas } from '../tasas/tasas.service.js';
 
 /** Panel y reportes: solo dueño (se monta con soloDueno). */
 export const dashboardRouter = Router();
+
+/** Rendimiento: crecimiento mes a mes, líneas de negocio, clientes y proyección del mes. */
+dashboardRouter.get(
+  '/rendimiento',
+  ah(async (req, res) => {
+    const q = parse(z.object({ meses: z.coerce.number().int().min(2).max(24).default(12) }), req.query);
+    res.json(await rendimiento(q.meses));
+  }),
+);
 
 const finVigente = sql<string | null>`(select max(m.fecha_fin) from membresias m where m.socio_id = s.id and m.estado = 'activa')`;
 
