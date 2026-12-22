@@ -1,24 +1,29 @@
 /**
- * DEVOLUCIONES (sin código de supervisor)
+ * DEVOLUCIONES SIN TICKET (la caja es ciega: la cajera nunca ve tickets ni ventas)
  *
- *  Cajera: busca el ticket → marca qué productos y cuántos devuelve → dice si cada uno
- *  vuelve al estante o está dañado/vencido → motivo → cómo entrega el dinero.
+ *  • Productos: la cajera escanea el código o busca el producto, dice cuántos y si cada uno
+ *    vuelve al estante o está dañado/vencido. El sistema busca solo las ventas recientes de ese
+ *    producto (las más nuevas primero) y devuelve lo que se pagó por ellas.
+ *  • Planes y clases: busca al cliente y ve sus planes y clases pagados que se pueden devolver.
+ *    El plan se devuelve completo o solo los días que no ha usado (y se anula, el lector lo saca).
+ *    La clase se devuelve si no ha asistido y al profesor no se le ha pagado (libera el cupo).
  *
- *  • El dinero sale de su caja abierta como egreso "Devolución" (concepto "Dinero devuelto…"),
- *    así su cierre ciego lo descuenta. Administración puede hacerla sin caja (sale de administración).
- *  • Inventario: lo que está bien vuelve al estante (+); lo dañado o vencido entra y sale como MERMA,
- *    así el historial del producto muestra la devolución y la pérdida.
- *  • Nunca se devuelve más de lo vendido en ese ticket (suma de devoluciones previas).
- *  • Sin código, el control es el registro: queda quién la hizo, y a administración le llega un aviso.
- *  • La cajera solo devuelve tickets de los últimos DIAS_DEVOLUCION días; los más viejos, administración.
- *  • En la rentabilidad no es un gasto: resta de lo vendido (y si vuelve al estante, también su costo).
+ *  • El dinero sale de su caja como egreso "Devolución" (concepto "Dinero devuelto…"); su cierre lo
+ *    descuenta. Administración puede hacerla sin caja (sale de administración).
+ *  • Inventario: lo bueno vuelve al estante; lo dañado entra y sale como MERMA.
+ *  • Nunca se devuelve más de lo vendido (suma de devoluciones previas por ítem).
+ *  • Control: queda quién la hizo y a administración le llega un aviso. La cajera solo alcanza
+ *    ventas de los últimos DIAS_DEVOLUCION días; administración, de DIAS_ADMIN.
+ *  • En la rentabilidad no es gasto: resta de lo que entró (y de lo vendido del producto).
  */
 import bcrypt from 'bcryptjs';
 import { sql } from 'kysely';
-import { db } from '../../db/index.js';
+import { db, type Db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { badRequest, conflict, forbidden, notFound } from '../../lib/http.js';
 import { convertir, fmt, INFO, MONEDA_REF, redondear } from '../../lib/monedas.js';
+import { diasEntre, hoy } from '../../lib/util.js';
+import { encolarSocio } from '../biometric/biometric-sync.service.js';
 import { moverStock } from '../inventario/kardex.js';
 import { getTasas } from '../tasas/tasas.service.js';
 import { turnoAbierto } from './caja.service.js';
@@ -27,6 +32,7 @@ export const METODOS_DEVOLUCION = ['efectivo', 'pago_movil', 'nequi', 'bancolomb
 export const PIN_REGEX = /^\d{4,8}$/;
 export const CATEGORIA_DEVOLUCION = 'Devolución';
 export const DIAS_DEVOLUCION = 30;
+export const DIAS_ADMIN = 120;
 
 // Freno a adivinar códigos: 5 fallos por cajera cada 10 minutos
 const fallos = new Map<string, { n: number; t: number }>();
@@ -64,75 +70,247 @@ export async function pinEnUso(pin: string, exceptoId: string) {
   return false;
 }
 
-// Caja ciega: buscar tickets no puede servir para revisar lo vendido.
-// Una cajera puede consultar pocos tickets seguidos y cada consulta queda registrada.
-const consultas = new Map<string, number[]>();
-const MAX_CONSULTAS = 8;
+type Quien = { id: string; rol: string };
+type Trx = Db;
+const diasPara = (u: Quien) => (u.rol === 'cajero' ? DIAS_DEVOLUCION : DIAS_ADMIN);
 
-/** Ticket con lo que todavía se puede devolver de cada producto. */
-export async function ticketParaDevolucion(numero: number, solicitante: { id: string; rol: string }) {
-  if (solicitante.rol === 'cajero') {
-    const recientes = (consultas.get(solicitante.id) ?? []).filter((t) => Date.now() - t < VENTANA);
-    if (recientes.length >= MAX_CONSULTAS) throw forbidden('Consultaste muchos tickets seguidos. Espera unos minutos o pide ayuda al supervisor.');
-    consultas.set(solicitante.id, [...recientes, Date.now()]);
-    await db.insertInto('auditoria').values({ usuarioId: solicitante.id, accion: 'devolucion.consulta_ticket', detalle: JSON.stringify({ numero }) }).execute();
-  }
-  const v = await db
-    .selectFrom('ventas as v')
-    .innerJoin('usuarios as u', 'u.id', 'v.cajeroId')
-    .leftJoin('socios as s', 's.id', 'v.socioId')
-    .select(['v.id', 'v.numero', 'v.creadoEn', 'v.estado', 'u.nombre as cajero', sql<string | null>`nullif(trim(s.nombre || ' ' || s.apellido), '')`.as('socio')])
-    .where('v.numero', '=', numero)
-    .executeTakeFirst();
-  if (!v) throw notFound(`No existe el ticket #${numero}`);
-  if (v.estado !== 'pagada') throw conflict(`El ticket #${numero} está anulado`);
-  const items = await db
-    .selectFrom('ventaItems as i')
-    .select([
-      'i.id',
-      'i.referenciaId as productoId',
-      'i.descripcion',
-      'i.cantidad',
-      'i.moneda',
-      'i.precioUnitario',
-      sql<number>`coalesce((select sum(d.cantidad) from devolucion_items d where d.venta_item_id = i.id), 0)::int`.as('devuelto'),
-    ])
-    .where('i.ventaId', '=', v.id)
-    .where('i.tipo', '=', 'producto')
-    .orderBy('i.id')
-    .execute();
-  const debe = await db.selectFrom('deudas').select('id').where('ventaId', '=', v.id).where('estado', '=', 'pendiente').executeTakeFirst();
-  return {
-    ...v,
-    conDeuda: !!debe,
-    items: items.map((i) => ({
-      ventaItemId: Number(i.id),
-      productoId: i.productoId,
-      descripcion: i.descripcion,
-      cantidad: i.cantidad,
-      devuelto: Number(i.devuelto),
-      disponible: i.cantidad - Number(i.devuelto),
-      moneda: i.moneda,
-      precioUnitario: Number(i.precioUnitario),
-      precioTexto: fmt(Number(i.precioUnitario), i.moneda),
-    })),
-  };
+/** Una línea de la devolución, ya amarrada a su venta */
+interface Linea {
+  tipo: 'producto' | 'membresia' | 'clase';
+  ventaId: string;
+  ticket: number;
+  ventaItemId: number;
+  productoId: number | null;
+  descripcion: string;
+  cantidad: number;
+  moneda: Moneda;
+  subtotal: number;
+  reingresa: boolean;
+  referencia: string | null;
 }
 
-export interface ItemDevolucion {
-  ventaItemId: number;
+// ═════════════ Productos: se escanean, el sistema busca la venta ═════════════
+
+export interface ItemProducto {
+  productoId: number;
   cantidad: number;
-  /** true: vuelve al estante · false: dañado o vencido (merma). Por defecto, lo que diga reingresaStock */
+  /** true: vuelve al estante · false: dañado o vencido (merma) */
   reingresa?: boolean;
 }
 
-export async function registrarDevolucion(
-  usuario: { id: string; rol: string },
-  input: { ventaId: string; items: ItemDevolucion[]; metodo: string; moneda: Moneda; motivo: string; reingresaStock?: boolean },
-) {
-  const items = input.items.filter((i) => i.cantidad > 0);
-  if (!items.length) throw badRequest('Marca al menos un producto para devolver');
-  if (new Set(items.map((i) => i.ventaItemId)).size !== items.length) throw badRequest('Producto repetido en la devolución');
+/** Reparte cada producto entre sus ventas recientes (las más nuevas primero) y devuelve lo que se pagó. */
+async function lineasDeProductos(dbx: Trx, items: ItemProducto[], u: Quien, bloquear: boolean): Promise<Linea[]> {
+  const out: Linea[] = [];
+  for (const it of items.filter((x) => x.cantidad > 0)) {
+    const p = await dbx.selectFrom('productos').select(['id', 'nombre']).where('id', '=', it.productoId).executeTakeFirst();
+    if (!p) throw notFound('Producto no encontrado');
+    let q = dbx
+      .selectFrom('ventaItems as i')
+      .innerJoin('ventas as v', 'v.id', 'i.ventaId')
+      .select([
+        'i.id',
+        'i.ventaId',
+        'v.numero',
+        'i.descripcion',
+        'i.moneda',
+        'i.precioUnitario',
+        sql<number>`i.cantidad - coalesce((select sum(d.cantidad) from devolucion_items d where d.venta_item_id = i.id), 0)`.as('disponible'),
+      ])
+      .where('i.tipo', '=', 'producto')
+      .where('i.referenciaId', '=', p.id)
+      .where('v.estado', '=', 'pagada')
+      .where(sql<boolean>`v.creado_en >= now() - (${diasPara(u)} || ' days')::interval`)
+      .where(sql<boolean>`not exists (select 1 from deudas x where x.venta_id = v.id and x.estado = 'pendiente')`)
+      .orderBy('v.creadoEn', 'desc');
+    if (bloquear) q = q.forUpdate(['i']) as typeof q;
+    let falta = it.cantidad;
+    for (const vi of await q.execute()) {
+      const n = Math.min(falta, Number(vi.disponible));
+      if (n <= 0) continue;
+      out.push({
+        tipo: 'producto',
+        ventaId: vi.ventaId,
+        ticket: vi.numero,
+        ventaItemId: Number(vi.id),
+        productoId: p.id,
+        descripcion: p.nombre,
+        cantidad: n,
+        moneda: vi.moneda,
+        subtotal: redondear(Number(vi.precioUnitario) * n, vi.moneda),
+        reingresa: it.reingresa ?? true,
+        referencia: null,
+      });
+      falta -= n;
+      if (!falta) break;
+    }
+    if (falta > 0) {
+      const vendidas = it.cantidad - falta;
+      throw badRequest(
+        vendidas > 0
+          ? `De «${p.nombre}» solo se pueden devolver ${vendidas} (lo vendido en los últimos ${diasPara(u)} días que no se ha devuelto)`
+          : `«${p.nombre}» no se ha vendido en los últimos ${diasPara(u)} días (o ya se devolvió): no se puede devolver${u.rol === 'cajero' ? '. Si es de antes, la devolución la hace administración' : ''}`,
+      );
+    }
+  }
+  if (!out.length) throw badRequest('Escanea o busca al menos un producto para devolver');
+  return out;
+}
+
+/** Cuánto se le devuelve (antes de confirmar): la cajera ve el monto, nunca los tickets. */
+export async function cotizarProductos(items: ItemProducto[], u: Quien, moneda: Moneda) {
+  const lineas = await lineasDeProductos(db, items, u, false);
+  const t = await getTasas();
+  const monto = redondear(lineas.reduce((s, l) => s + convertir(l.subtotal, l.moneda, moneda, t), 0), moneda);
+  const porProducto = new Map<number, { productoId: number; descripcion: string; cantidad: number; ref: number }>();
+  for (const l of lineas) {
+    const x = porProducto.get(l.productoId!) ?? { productoId: l.productoId!, descripcion: l.descripcion, cantidad: 0, ref: 0 };
+    x.cantidad += l.cantidad;
+    x.ref += convertir(l.subtotal, l.moneda, moneda, t);
+    porProducto.set(l.productoId!, x);
+  }
+  return { moneda, monto, montoTexto: fmt(monto, moneda), productos: [...porProducto.values()].map((x) => ({ ...x, texto: fmt(redondear(x.ref, moneda), moneda) })) };
+}
+
+// ═════════════ Planes y clases: se busca al cliente ═════════════
+
+interface PlanDevolvible {
+  ventaItemId: number;
+  membresiaId: string;
+  plan: string;
+  desde: string;
+  hasta: string;
+  estado: string;
+  moneda: Moneda;
+  precio: number;
+  diasTotal: number;
+  diasUsados: number;
+  proporcional: number;
+  precioTexto: string;
+  proporcionalTexto: string;
+  personas: number;
+}
+
+const iso = (d: string | Date) => (typeof d === 'string' ? d.slice(0, 10) : d.toISOString().slice(0, 10));
+
+function prorrateo(precio: number, moneda: Moneda, desde: string, hasta: string) {
+  const h = hoy();
+  const total = Math.max(diasEntre(desde, hasta) + 1, 1);
+  const usados = h < desde ? 0 : Math.min(total, diasEntre(desde, h) + 1);
+  return { total, usados, proporcional: redondear((precio * (total - usados)) / total, moneda) };
+}
+
+async function planesDevolvibles(dbx: Trx, socioId: string, u: Quien, ventaItemId?: number) {
+  const filas = await sql<{
+    ventaItemId: string;
+    membresiaId: string;
+    ventaId: string;
+    numero: number;
+    plan: string;
+    planId: number;
+    fechaInicio: string | Date;
+    fechaFin: string | Date;
+    estado: string;
+    moneda: Moneda;
+    precioUnitario: string;
+    personas: number;
+  }>`
+    select i.id as "ventaItemId", m.id as "membresiaId", v.id as "ventaId", v.numero, p.nombre as plan, p.id as "planId",
+           m.fecha_inicio as "fechaInicio", m.fecha_fin as "fechaFin", m.estado, i.moneda, i.precio_unitario as "precioUnitario", p.personas
+    from membresias m
+    join ventas v on v.id = m.venta_id
+    join planes p on p.id = m.plan_id
+    join lateral (select * from venta_items x where x.venta_id = v.id and x.tipo = 'membresia' and x.referencia_id = m.plan_id order by x.id limit 1) i on true
+    where m.socio_id = ${socioId}
+      and m.estado in ('activa', 'congelada')
+      and v.estado = 'pagada'
+      and v.creado_en >= now() - (${diasPara(u)} || ' days')::interval
+      and not exists (select 1 from deudas x where x.venta_id = v.id and x.estado = 'pendiente')
+      and not exists (select 1 from devolucion_items d where d.venta_item_id = i.id)
+      ${ventaItemId ? sql`and i.id = ${ventaItemId}` : sql``}
+    order by m.fecha_inicio desc`.execute(dbx);
+  return filas.rows.map((f) => {
+    const desde = iso(f.fechaInicio);
+    const hasta = iso(f.fechaFin);
+    const precio = Number(f.precioUnitario);
+    const pr = prorrateo(precio, f.moneda, desde, hasta);
+    return {
+      ventaItemId: Number(f.ventaItemId),
+      membresiaId: f.membresiaId,
+      ventaId: f.ventaId,
+      ticket: f.numero,
+      planId: f.planId,
+      plan: f.plan,
+      desde,
+      hasta,
+      estado: f.estado,
+      moneda: f.moneda,
+      precio,
+      diasTotal: pr.total,
+      diasUsados: pr.usados,
+      proporcional: pr.proporcional,
+      precioTexto: fmt(precio, f.moneda),
+      proporcionalTexto: fmt(pr.proporcional, f.moneda),
+      personas: f.personas,
+    };
+  });
+}
+
+async function clasesDevolvibles(dbx: Trx, socioId: string, u: Quien, inscripcionId?: number) {
+  const filas = await sql<{ inscripcionId: number; ventaItemId: string; ventaId: string; numero: number; clase: string; inicio: Date; moneda: Moneda; precioUnitario: string; disponible: number }>`
+    select ci.id as "inscripcionId", i.id as "ventaItemId", v.id as "ventaId", v.numero, c.nombre as clase, c.inicio, i.moneda, i.precio_unitario as "precioUnitario",
+           i.cantidad - coalesce((select sum(d.cantidad) from devolucion_items d where d.venta_item_id = i.id), 0) as disponible
+    from clase_inscritos ci
+    join clases c on c.id = ci.clase_id
+    join ventas v on v.id = ci.venta_id
+    join lateral (select * from venta_items x where x.venta_id = v.id and x.tipo = 'clase' and x.referencia_id = c.id order by x.id limit 1) i on true
+    where ci.socio_id = ${socioId}
+      and ci.asistio_en is null
+      and ci.entrenador_pago_id is null
+      and v.estado = 'pagada'
+      and v.creado_en >= now() - (${diasPara(u)} || ' days')::interval
+      and not exists (select 1 from deudas x where x.venta_id = v.id and x.estado = 'pendiente')
+      ${inscripcionId ? sql`and ci.id = ${inscripcionId}` : sql``}
+    order by c.inicio desc`.execute(dbx);
+  return filas.rows
+    .filter((f) => Number(f.disponible) > 0)
+    .map((f) => ({
+      inscripcionId: Number(f.inscripcionId),
+      ventaItemId: Number(f.ventaItemId),
+      ventaId: f.ventaId,
+      ticket: f.numero,
+      clase: f.clase,
+      inicio: f.inicio,
+      moneda: f.moneda,
+      precio: Number(f.precioUnitario),
+      precioTexto: fmt(Number(f.precioUnitario), f.moneda),
+    }));
+}
+
+/** Lo que un cliente tiene pagado y se le puede devolver (para la cajera: sin tickets). */
+export async function devolviblesDeCliente(socioId: string, u: Quien) {
+  const s = await db.selectFrom('socios').select(['id', 'nombre', 'apellido']).where('id', '=', socioId).executeTakeFirst();
+  if (!s) throw notFound('Cliente no encontrado');
+  const [planes, clases] = await Promise.all([planesDevolvibles(db, socioId, u), clasesDevolvibles(db, socioId, u)]);
+  const sinTicket = <T extends { ventaId: string; ticket: number }>(x: T) => {
+    const { ventaId: _v, ticket: _t, ...resto } = x;
+    return resto;
+  };
+  return {
+    cliente: `${s.nombre} ${s.apellido}`.trim(),
+    dias: diasPara(u),
+    planes: planes.map(({ planId: _p, ...x }) => sinTicket(x)) as Array<Omit<PlanDevolvible, never>>,
+    clases: clases.map(sinTicket),
+  };
+}
+
+// ═════════════ Registrar ═════════════
+
+export type PedidoDevolucion =
+  | { tipo: 'productos'; items: ItemProducto[] }
+  | { tipo: 'plan'; socioId: string; ventaItemId: number; modo: 'completo' | 'proporcional' }
+  | { tipo: 'clase'; socioId: string; inscripcionId: number };
+
+export async function registrarDevolucion(usuario: Quien, input: PedidoDevolucion & { metodo: string; moneda: Moneda; motivo: string }) {
   if (!METODOS_DEVOLUCION.includes(input.metodo)) throw badRequest('La devolución se entrega en efectivo o por transferencia');
   const turno = await turnoAbierto(usuario.id);
   if (!turno && usuario.rol === 'cajero') throw conflict('Abre tu turno para hacer devoluciones: el dinero sale de tu caja');
@@ -143,44 +321,81 @@ export async function registrarDevolucion(
   const motivo = input.motivo.trim();
 
   const r = await db.transaction().execute(async (trx) => {
-    const v = await trx
-      .selectFrom('ventas')
-      .select(['id', 'numero', 'estado', sql<number>`extract(epoch from now() - creado_en) / 86400`.as('dias')])
-      .where('id', '=', input.ventaId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (!v) throw notFound('Ticket no encontrado');
-    if (v.estado !== 'pagada') throw conflict('Ese ticket está anulado');
-    if (usuario.rol === 'cajero' && Number(v.dias) > DIAS_DEVOLUCION) throw forbidden(`El ticket #${v.numero} tiene más de ${DIAS_DEVOLUCION} días: la devolución la hace administración`);
-    const deuda = await trx.selectFrom('deudas').select('id').where('ventaId', '=', v.id).where('estado', '=', 'pendiente').executeTakeFirst();
-    if (deuda) throw conflict('Ese ticket tiene saldo pendiente del cliente: la administración debe anularlo o cobrarlo primero');
+    let lineas: Linea[] = [];
+    let cliente: string | null = null;
+    const sociosLector: string[] = [];
 
-    const lineas: Array<{ ventaItemId: number; productoId: number; descripcion: string; cantidad: number; moneda: Moneda; subtotal: number; reingresa: boolean }> = [];
-    for (const it of items) {
-      const vi = await trx.selectFrom('ventaItems').selectAll().where('id', '=', it.ventaItemId).where('ventaId', '=', v.id).forUpdate().executeTakeFirst();
-      if (!vi || vi.tipo !== 'producto') throw badRequest('Solo se devuelven productos de la tienda (los planes los anula la administración)');
-      const { n } = await trx
-        .selectFrom('devolucionItems')
-        .select(sql<number>`coalesce(sum(cantidad), 0)::int`.as('n'))
-        .where('ventaItemId', '=', vi.id)
-        .executeTakeFirstOrThrow();
-      const disponible = vi.cantidad - Number(n);
-      if (it.cantidad > disponible) throw badRequest(`De "${vi.descripcion}" solo se pueden devolver ${disponible}`);
-      lineas.push({
-        ventaItemId: Number(vi.id),
-        productoId: vi.referenciaId,
-        descripcion: vi.descripcion,
-        cantidad: it.cantidad,
-        moneda: vi.moneda,
-        subtotal: redondear(Number(vi.precioUnitario) * it.cantidad, vi.moneda),
-        reingresa: it.reingresa ?? input.reingresaStock ?? true,
-      });
+    if (input.tipo === 'productos') {
+      lineas = await lineasDeProductos(trx, input.items, usuario, true);
+    } else if (input.tipo === 'plan') {
+      await sql`select pg_advisory_xact_lock(hashtext(${'dev-plan-' + input.ventaItemId}))`.execute(trx);
+      const [pl] = await planesDevolvibles(trx, input.socioId, usuario, input.ventaItemId);
+      if (!pl) throw conflict(`Ese plan ya no se puede devolver (ya se devolvió, se anuló, tiene saldo pendiente o se pagó hace más de ${diasPara(usuario)} días)`);
+      const monto = input.modo === 'proporcional' ? pl.proporcional : pl.precio;
+      if (monto <= 0) throw badRequest('Ya usó todos los días del plan: no queda nada por devolver');
+      lineas = [
+        {
+          tipo: 'membresia',
+          ventaId: pl.ventaId,
+          ticket: pl.ticket,
+          ventaItemId: pl.ventaItemId,
+          productoId: null,
+          descripcion: `Plan ${pl.plan}${input.modo === 'proporcional' ? ` (${pl.diasTotal - pl.diasUsados} de ${pl.diasTotal} días sin usar)` : ''}`,
+          cantidad: 1,
+          moneda: pl.moneda,
+          subtotal: monto,
+          reingresa: true,
+          referencia: pl.membresiaId,
+        },
+      ];
+      // Se anula el plan (y el de sus acompañantes, si era de varias personas): el lector deja de dejarlos entrar
+      const anuladas = await trx
+        .updateTable('membresias')
+        .set({ estado: 'anulada', notas: sql`concat_ws(' · ', notas, ${`Devuelto: ${motivo}`}::text)` as never })
+        .where('ventaId', '=', pl.ventaId)
+        .where('planId', '=', pl.planId)
+        .where('estado', 'in', ['activa', 'congelada'])
+        .returning('socioId')
+        .execute();
+      sociosLector.push(...anuladas.map((a) => a.socioId));
+    } else {
+      const [cl] = await clasesDevolvibles(trx, input.socioId, usuario, input.inscripcionId);
+      if (!cl) throw conflict('Esa clase ya no se puede devolver (ya asistió, ya se le pagó al profesor o ya se devolvió)');
+      lineas = [
+        {
+          tipo: 'clase',
+          ventaId: cl.ventaId,
+          ticket: cl.ticket,
+          ventaItemId: cl.ventaItemId,
+          productoId: null,
+          descripcion: `Clase ${cl.clase}`,
+          cantidad: 1,
+          moneda: cl.moneda,
+          subtotal: cl.precio,
+          reingresa: true,
+          referencia: String(cl.inscripcionId),
+        },
+      ];
+      // Se quita la inscripción: libera el cupo y al profesor ya no le toca esa parte
+      await trx.deleteFrom('claseInscritos').where('id', '=', cl.inscripcionId).execute();
+    }
+    if (input.tipo !== 'productos') {
+      const s = await trx.selectFrom('socios').select(['nombre', 'apellido']).where('id', '=', input.socioId).executeTakeFirst();
+      cliente = s ? `${s.nombre} ${s.apellido}`.trim() : null;
     }
 
-    // Se devuelve el precio de cada producto en su moneda, llevado a la moneda en que se entrega
+    // Se devuelve lo que se pagó, en su moneda, llevado a la moneda en que se entrega
     const monto = redondear(lineas.reduce((s, l) => s + convertir(l.subtotal, l.moneda, input.moneda, t), 0), input.moneda);
     const montoRef = redondear(convertir(monto, input.moneda, MONEDA_REF, t), MONEDA_REF);
-    const detalle = lineas.map((l) => `${l.descripcion}${l.cantidad > 1 ? ` ×${l.cantidad}` : ''}${l.reingresa ? '' : ' (dañado)'}`).join(', ');
+    const agrupado = new Map<string, { descripcion: string; cantidad: number; reingresa: boolean }>();
+    for (const l of lineas) {
+      const k = `${l.descripcion}|${l.reingresa}`;
+      const x = agrupado.get(k) ?? { descripcion: l.descripcion, cantidad: 0, reingresa: l.reingresa };
+      x.cantidad += l.cantidad;
+      agrupado.set(k, x);
+    }
+    const detalle = [...agrupado.values()].map((l) => `${l.descripcion}${l.cantidad > 1 ? ` ×${l.cantidad}` : ''}${l.reingresa ? '' : ' (dañado)'}`).join(', ');
+    const ventas = [...new Set(lineas.map((l) => l.ventaId))];
 
     const mov = await trx
       .insertInto('cajaMovimientos')
@@ -189,21 +404,20 @@ export async function registrarDevolucion(
         usuarioId: usuario.id,
         tipo: 'egreso',
         categoria: CATEGORIA_DEVOLUCION,
-        concepto: `Dinero devuelto · ticket #${v.numero}: ${detalle} · ${motivo}`.slice(0, 200),
+        concepto: `Dinero devuelto${cliente ? ` a ${cliente}` : ''}: ${detalle} · ${motivo}`.slice(0, 200),
         metodo: input.metodo,
         moneda: input.moneda,
         monto,
         montoRef,
         tasas: JSON.stringify(t),
-        referencia: `ticket ${v.numero}`,
+        referencia: 'devolución',
       })
       .returning('id')
       .executeTakeFirstOrThrow();
-
     const dev = await trx
       .insertInto('devoluciones')
       .values({
-        ventaId: v.id,
+        ventaId: ventas.length === 1 ? ventas[0]! : null,
         turnoId: turno?.id ?? null,
         cajeroId: usuario.id,
         autorizadoPor: null,
@@ -229,15 +443,18 @@ export async function registrarDevolucion(
           moneda: l.moneda,
           subtotal: l.subtotal,
           reingresa: l.reingresa,
+          tipo: l.tipo,
+          referencia: l.referencia,
         })),
       )
       .execute();
 
     // Inventario: entra lo devuelto; lo dañado sale de una vez como merma (queda en el historial)
     for (const l of lineas) {
-      await moverStock(trx, { productoId: l.productoId, cantidad: l.cantidad, tipo: 'devolucion', referencia: `Devolución ticket #${v.numero}: ${motivo}`, usuarioId: usuario.id });
+      if (l.tipo !== 'producto' || !l.productoId) continue;
+      await moverStock(trx, { productoId: l.productoId, cantidad: l.cantidad, tipo: 'devolucion', referencia: `Devolución #${dev.id}: ${motivo}`, usuarioId: usuario.id });
       if (!l.reingresa) {
-        await moverStock(trx, { productoId: l.productoId, cantidad: -l.cantidad, tipo: 'merma', referencia: `Merma: devuelto dañado/vencido (ticket #${v.numero}) · ${motivo}`, usuarioId: usuario.id });
+        await moverStock(trx, { productoId: l.productoId, cantidad: -l.cantidad, tipo: 'merma', referencia: `Merma: devuelto dañado/vencido (devolución #${dev.id}) · ${motivo}`, usuarioId: usuario.id });
       }
     }
     await trx
@@ -247,7 +464,10 @@ export async function registrarDevolucion(
         accion: 'devolucion.registrada',
         detalle: JSON.stringify({
           devolucionId: dev.id,
-          numero: v.numero,
+          tipo: input.tipo,
+          tickets: [...new Set(lineas.map((l) => l.ticket))],
+          cliente,
+          socioId: input.tipo === 'productos' ? undefined : input.socioId,
           monto,
           moneda: input.moneda,
           metodo: met.nombre,
@@ -258,32 +478,35 @@ export async function registrarDevolucion(
         }),
       })
       .execute();
-    return { id: dev.id, creadoEn: dev.creadoEn, ticket: v.numero, monto, lineas };
+    return { id: dev.id, creadoEn: dev.creadoEn, monto, agrupado: [...agrupado.values()], lineas, cliente, sociosLector };
   });
 
+  for (const s of new Set(r.sociosLector)) await encolarSocio(s).catch(() => undefined);
+  const enProducto = r.lineas.filter((l) => l.tipo === 'producto');
   return {
     id: r.id,
-    ticket: r.ticket,
+    tipo: input.tipo,
     fecha: r.creadoEn,
     registro: quien.nombre,
+    cliente: r.cliente,
     metodo: met.nombre,
     moneda: input.moneda,
     monto: r.monto,
     montoTexto: fmt(r.monto, input.moneda),
     sinCaja: !turno,
     motivo,
-    items: r.lineas.map((l) => ({ descripcion: l.descripcion, cantidad: l.cantidad, subtotal: fmt(l.subtotal, l.moneda), reingresa: l.reingresa })),
-    vuelven: r.lineas.filter((l) => l.reingresa).reduce((s, l) => s + l.cantidad, 0),
-    merma: r.lineas.filter((l) => !l.reingresa).reduce((s, l) => s + l.cantidad, 0),
-    reingresaStock: r.lineas.every((l) => l.reingresa),
+    items: r.agrupado.map((l) => ({ descripcion: l.descripcion, cantidad: l.cantidad, reingresa: l.reingresa })),
+    vuelven: enProducto.filter((l) => l.reingresa).reduce((s, l) => s + l.cantidad, 0),
+    merma: enProducto.filter((l) => !l.reingresa).reduce((s, l) => s + l.cantidad, 0),
+    planAnulado: input.tipo === 'plan',
+    claseQuitada: input.tipo === 'clase',
   };
 }
 
-/** Historial para la administración: quién devolvió, cuánto, por qué y qué pasó con la mercancía. */
+/** Historial para la administración: quién devolvió, cuánto, por qué, de qué ventas y qué pasó con la mercancía. */
 export async function listarDevoluciones(f: { desde?: string; hasta?: string }) {
   let q = db
     .selectFrom('devoluciones as d')
-    .innerJoin('ventas as v', 'v.id', 'd.ventaId')
     .innerJoin('usuarios as c', 'c.id', 'd.cajeroId')
     .leftJoin('usuarios as a', 'a.id', 'd.autorizadoPor')
     .leftJoin('turnos as t', 't.id', 'd.turnoId')
@@ -297,15 +520,17 @@ export async function listarDevoluciones(f: { desde?: string; hasta?: string }) 
       'd.monto',
       'd.montoRef',
       'd.movimientoId',
-      'v.numero as ticket',
-      'v.creadoEn as ventaEn',
       'c.nombre as cajero',
       'a.nombre as autorizo',
       't.numero as turno',
       'm.nombre as metodo',
+      sql<string>`(select string_agg(distinct '#' || v.numero::text, ', ') from devolucion_items i join venta_items vi on vi.id = i.venta_item_id join ventas v on v.id = vi.venta_id where i.devolucion_id = d.id)`.as('tickets'),
+      sql<number | null>`(select min(v.numero) from devolucion_items i join venta_items vi on vi.id = i.venta_item_id join ventas v on v.id = vi.venta_id where i.devolucion_id = d.id)`.as('ticket'),
+      sql<string | null>`(select trim(s.nombre || ' ' || s.apellido) from devolucion_items i join venta_items vi on vi.id = i.venta_item_id join ventas v on v.id = vi.venta_id join socios s on s.id = v.socio_id where i.devolucion_id = d.id limit 1)`.as('cliente'),
       sql<string>`(select string_agg(i.descripcion || case when i.cantidad > 1 then ' ×' || i.cantidad else '' end || case when i.reingresa then '' else ' (dañado)' end, ', ' order by i.id) from devolucion_items i where i.devolucion_id = d.id)`.as('items'),
-      sql<number>`(select coalesce(sum(i.cantidad), 0)::int from devolucion_items i where i.devolucion_id = d.id and i.reingresa)`.as('vuelven'),
-      sql<number>`(select coalesce(sum(i.cantidad), 0)::int from devolucion_items i where i.devolucion_id = d.id and not i.reingresa)`.as('merma'),
+      sql<string>`(select string_agg(distinct i.tipo, ',') from devolucion_items i where i.devolucion_id = d.id)`.as('tipos'),
+      sql<number>`(select coalesce(sum(i.cantidad), 0)::int from devolucion_items i where i.devolucion_id = d.id and i.tipo = 'producto' and i.reingresa)`.as('vuelven'),
+      sql<number>`(select coalesce(sum(i.cantidad), 0)::int from devolucion_items i where i.devolucion_id = d.id and i.tipo = 'producto' and not i.reingresa)`.as('merma'),
     ])
     .orderBy('d.creadoEn', 'desc');
   if (f.desde) q = q.where(sql`(d.creado_en at time zone 'America/Caracas')::date`, '>=', f.desde);
@@ -313,11 +538,13 @@ export async function listarDevoluciones(f: { desde?: string; hasta?: string }) 
   const rows = await q.limit(500).execute();
   return rows.map((d) => ({
     ...d,
+    ticket: d.ticket === null ? null : Number(d.ticket),
     monto: Number(d.monto),
     montoRef: Number(d.montoRef),
     montoTexto: fmt(Number(d.monto), d.moneda),
     vuelven: Number(d.vuelven),
     merma: Number(d.merma),
+    tipos: (d.tipos ?? 'producto').split(','),
     /** De dónde salió el dinero */
     salioDe: d.turno ? `Caja de ${d.cajero} (turno #${d.turno})` : 'Administración',
   }));

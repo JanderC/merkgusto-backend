@@ -437,7 +437,8 @@ export interface AuditoriaTable {
 
 export interface DevolucionesTable {
   id: Generated<number>;
-  ventaId: string;
+  /** null: tocó varias ventas (cada ítem dice la suya) */
+  ventaId: string | null;
   /** null: la hizo administración sin caja abierta */
   turnoId: string | null;
   cajeroId: string;
@@ -457,13 +458,17 @@ export interface DevolucionItemsTable {
   id: Generated<number>;
   devolucionId: number;
   ventaItemId: number;
-  productoId: number;
+  /** null en planes y clases */
+  productoId: number | null;
   descripcion: string;
   cantidad: number;
   moneda: Moneda;
   subtotal: Num;
   /** true: volvió al estante · false: dañado o vencido (merma) */
   reingresa: Generated<boolean>;
+  tipo: Generated<'producto' | 'membresia' | 'clase'>;
+  /** Membresía o inscripción anulada */
+  referencia: string | null;
 }
 
 export interface ProveedoresTable {

@@ -57,6 +57,8 @@ export async function rentabilidad(desde: string, hasta: string) {
       .leftJoin('productos as p', 'p.id', 'di.productoId')
       .select(['di.productoId', 'di.descripcion', 'di.cantidad', 'di.reingresa', 'i.subtotalRef', 'i.cantidad as vendidas', 'p.costo', 'p.moneda as monedaProducto', 'v.tasas'])
       .where('v.estado', '=', 'pagada')
+      .where('di.tipo', '=', 'producto')
+      .where('di.productoId', 'is not', null)
       .where(enRango('d.creado_en'))
       .execute(),
   ]);
@@ -90,11 +92,12 @@ export async function rentabilidad(desde: string, hasta: string) {
   }
   // Devoluciones: restan unidades y lo vendido; el costo solo si volvió al estante
   for (const dv of devueltos) {
-    const x = productos.get(dv.productoId) ?? { nombre: dv.descripcion, cantidad: 0, vendido: 0, costo: 0 };
+    const pid = dv.productoId!;
+    const x = productos.get(pid) ?? { nombre: dv.descripcion, cantidad: 0, vendido: 0, costo: 0 };
     x.cantidad -= dv.cantidad;
     x.vendido -= (Number(dv.subtotalRef) / Math.max(dv.vendidas, 1)) * dv.cantidad;
     if (dv.reingresa) x.costo -= convertir(Number(dv.costo ?? 0) * dv.cantidad, (dv.monedaProducto ?? MONEDA_REF) as Moneda, MONEDA_REF, (dv.tasas as Tasas | null) ?? tHoy);
-    productos.set(dv.productoId, x);
+    productos.set(pid, x);
   }
   const listaProductos = [...productos.values()]
     .map((p) => {

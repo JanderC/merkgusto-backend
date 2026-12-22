@@ -86,6 +86,7 @@ export async function analisisInventario(f: { dias?: number; desde?: string; has
       .selectFrom('devolucionItems as di')
       .innerJoin('devoluciones as d', 'd.id', 'di.devolucionId')
       .select(['di.productoId', sql<number>`sum(di.cantidad)::int`.as('n')])
+      .where('di.tipo', '=', 'producto')
       .where(enFechas('d.creado_en', inicioVentana, h))
       .groupBy('di.productoId')
       .execute(),

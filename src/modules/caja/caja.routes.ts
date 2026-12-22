@@ -14,7 +14,7 @@ import { baseClases, diaLocal } from '../clases/clases.routes.js';
 import { hoy, sumarDias } from '../../lib/util.js';
 import { pagarDesdeCaja, saldosEntrenadores, CATEGORIA_PAGO_ENTRENADOR } from '../entrenadores/adelantos.service.js';
 import { abrirTurno, anularMovimiento, anularVenta, cerrarTurno, registrarMovimiento, registrarVenta, resumenTurnos, vistaCiegaTurno } from './caja.service.js';
-import { listarDevoluciones, registrarDevolucion, ticketParaDevolucion } from './devoluciones.service.js';
+import { cotizarProductos, devolviblesDeCliente, listarDevoluciones, registrarDevolucion } from './devoluciones.service.js';
 import { cajaEnVivo } from './caja-vivo.js';
 import { excelCierres, excelMovimientos } from './exportar.js';
 import { cierreDelDia, textoCierreDia } from './cierre-dia.js';
@@ -245,30 +245,39 @@ posRouter.post(
   }),
 );
 
-// ── Devoluciones: sin código; queda quién la hizo y llega un aviso a administración ──
-posRouter.get(
-  '/devoluciones/ticket/:numero',
+// ── Devoluciones sin ticket (caja ciega): productos escaneados, o planes y clases de un cliente ──
+const itemsProducto = z
+  .array(z.object({ productoId: z.number().int().positive(), cantidad: z.number().int().min(1).max(500), reingresa: z.boolean().optional() }))
+  .min(1, 'Escanea o busca al menos un producto')
+  .max(50);
+
+/** Cuánto se le devuelve por esos productos (la cajera ve el monto, nunca los tickets). */
+posRouter.post(
+  '/devoluciones/cotizar',
   ah(async (req, res) => {
-    const numero = Number(String(req.params.numero).replace(/\D/g, ''));
-    if (!numero) throw badRequest('Escribe el número del ticket');
-    res.json(await ticketParaDevolucion(numero, usuarioActual(req)));
+    const b = parse(z.object({ items: itemsProducto, moneda }), req.body);
+    res.json(await cotizarProductos(b.items, usuarioActual(req), b.moneda));
+  }),
+);
+
+/** Planes y clases pagados de un cliente que se le pueden devolver. */
+posRouter.get(
+  '/devoluciones/cliente/:socioId',
+  ah(async (req, res) => {
+    res.json(await devolviblesDeCliente(parse(z.string().uuid(), req.params.socioId), usuarioActual(req)));
   }),
 );
 
 posRouter.post(
   '/devoluciones',
   ah(async (req, res) => {
+    const comun = { metodo: z.string().max(20), moneda, motivo: z.string().trim().min(4, 'Escribe el motivo de la devolución').max(200) };
     const b = parse(
-      z.object({
-        ventaId: z.string().uuid(),
-        items: z.array(z.object({ ventaItemId: z.number().int().positive(), cantidad: z.number().int().min(0).max(500), reingresa: z.boolean().optional() })).min(1).max(50),
-        metodo: z.string().max(20),
-        moneda,
-        motivo: z.string().trim().min(4, 'Escribe el motivo de la devolución').max(200),
-        reingresaStock: z.boolean().default(true),
-        /** Ya no se pide (compatibilidad con pantallas viejas) */
-        pin: z.string().max(12).nullish(),
-      }),
+      z.discriminatedUnion('tipo', [
+        z.object({ tipo: z.literal('productos'), items: itemsProducto, ...comun }),
+        z.object({ tipo: z.literal('plan'), socioId: z.string().uuid(), ventaItemId: z.number().int().positive(), modo: z.enum(['completo', 'proporcional']), ...comun }),
+        z.object({ tipo: z.literal('clase'), socioId: z.string().uuid(), inscripcionId: z.number().int().positive(), ...comun }),
+      ]),
       req.body,
     );
     res.status(201).json(await registrarDevolucion(usuarioActual(req), b));

@@ -815,8 +815,13 @@ export async function anularVenta(ventaId: string, usuarioId: string, motivo: st
     const v = await trx.selectFrom('ventas').selectAll().where('id', '=', ventaId).forUpdate().executeTakeFirst();
     if (!v) throw notFound('Venta no encontrada');
     if (v.estado === 'anulada') throw conflict('La venta ya estaba anulada');
-    const dev = await trx.selectFrom('devoluciones').select('id').where('ventaId', '=', ventaId).executeTakeFirst();
-    if (dev) throw conflict('Este ticket ya tiene una devolución de productos: no se puede anular completo');
+    const dev = await trx
+      .selectFrom('devolucionItems as di')
+      .innerJoin('ventaItems as vi', 'vi.id', 'di.ventaItemId')
+      .select('di.id')
+      .where('vi.ventaId', '=', ventaId)
+      .executeTakeFirst();
+    if (dev) throw conflict('Este ticket ya tiene una devolución: no se puede anular completo');
     await trx
       .updateTable('ventas')
       .set({ estado: 'anulada', anuladaPor: usuarioId, anuladaEn: sql`now()` as never, motivoAnulacion: motivo })

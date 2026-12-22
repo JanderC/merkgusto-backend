@@ -134,8 +134,17 @@ function texto(f: Fila, quien?: string) {
       };
     case 'devolucion.registrada':
       return {
-        titulo: `Dinero devuelto${d.numero ? ` · ticket #${s(d.numero)}` : ''}${d.monto !== undefined ? `: ${dinero(d.monto, d.moneda)}` : ''}`,
-        detalle: [s(d.items), d.metodo ? `por ${s(d.metodo)}` : '', Number(d.merma) > 0 ? `${s(d.merma)} dañado(s) a merma` : '', d.sinCaja ? 'salió de administración' : ''].filter(Boolean).join(' · '),
+        titulo: `Dinero devuelto${d.cliente ? ` a ${s(d.cliente)}` : ''}${d.monto !== undefined ? `: ${dinero(d.monto, d.moneda)}` : ''}`,
+        detalle: [
+          s(d.items),
+          d.metodo ? `por ${s(d.metodo)}` : '',
+          Array.isArray(d.tickets) && d.tickets.length ? `ticket ${(d.tickets as unknown[]).map((x) => `#${s(x)}`).join(', ')}` : d.numero ? `ticket #${s(d.numero)}` : '',
+          Number(d.merma) > 0 ? `${s(d.merma)} dañado(s) a merma` : '',
+          d.tipo === 'plan' ? 'el plan quedó anulado' : d.tipo === 'clase' ? 'se quitó de la clase' : '',
+          d.sinCaja ? 'salió de administración' : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
         motivo,
       };
     default:
