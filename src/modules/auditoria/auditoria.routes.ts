@@ -23,6 +23,7 @@ export const GRUPOS: Record<string, string> = {
   devolucion: 'Devoluciones',
   producto: 'Productos e inventario',
   compra: 'Productos e inventario',
+  cuenta_pagar: 'Lo que debemos',
   conteo: 'Productos e inventario',
   personalizado: 'Personalizados',
   entrenador: 'Entrenadores',
@@ -91,6 +92,14 @@ function describir(accion: string, d: Det, n: Nombres): string {
       return `Registró una compra${d.factura ? ` (factura ${s(d.factura)})` : ''} por ${dinero(d.total, d.moneda)}${(d.creados as unknown[] | undefined)?.length ? ` · nuevos: ${(d.creados as string[]).join(', ')}` : ''}`;
     case 'compra.pago':
       return `Pagó una compra a proveedor (${dinero(d.monto, d.moneda)})`;
+    case 'cuenta_pagar.creada':
+      return `Registró una cuenta por pagar a ${s(d.acreedor)}: ${s(d.concepto)} (${dinero(d.monto, d.moneda)})${d.vence ? ` · vence ${fecha(d.vence)}` : ''}`;
+    case 'cuenta_pagar.pago':
+      return `Pagó ${dinero(d.monto, d.moneda)} a ${s(d.acreedor)}${d.desdeCaja ? ' con dinero de una caja' : ''}`;
+    case 'cuenta_pagar.anulada':
+      return `Anuló la cuenta por pagar a ${s(d.acreedor)}${motivo}`;
+    case 'cuenta_pagar.vence':
+      return `Cambió el vencimiento de ${d.origen === 'compra' ? `la compra #${s(d.id)}` : `una cuenta por pagar`} a ${d.vence ? fecha(d.vence) : 'sin fecha'}`;
     case 'compra.anulada':
       return `Anuló la compra #${s(d.compraId)}${motivo}`;
     case 'conteo.cerrado':

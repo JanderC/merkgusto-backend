@@ -491,6 +491,7 @@ export interface ComprasTable {
   anuladaPor: string | null;
   anuladaEn: TimestampNull;
   motivoAnulacion: string | null;
+  vence: string | null;
 }
 
 export interface CompraItemsTable {
@@ -510,6 +511,37 @@ export interface CompraItemsTable {
 export interface CompraPagosTable {
   id: Generated<number>;
   compraId: number;
+  movimientoId: number | null;
+  metodo: string;
+  moneda: Moneda;
+  monto: Num;
+  registradoPor: string;
+  creadoEn: Generated<Date>;
+}
+
+export interface CuentasPagarTable {
+  id: Generated<number>;
+  acreedor: string;
+  proveedorId: number | null;
+  concepto: string;
+  categoria: Generated<string>;
+  moneda: Moneda;
+  monto: Num;
+  saldo: ColumnType<number, number | string, number | string>;
+  fecha: ColumnType<string, string | undefined, string>;
+  vence: string | null;
+  estado: Generated<'pendiente' | 'pagada' | 'anulada'>;
+  nota: string | null;
+  registradoPor: string;
+  creadoEn: Generated<Date>;
+  anuladaPor: string | null;
+  anuladaEn: TimestampNull;
+  motivoAnulacion: string | null;
+}
+
+export interface CuentaPagarPagosTable {
+  id: Generated<number>;
+  cuentaId: number;
   movimientoId: number | null;
   metodo: string;
   moneda: Moneda;
@@ -733,6 +765,8 @@ export interface DB {
   compras: ComprasTable;
   compraItems: CompraItemsTable;
   compraPagos: CompraPagosTable;
+  cuentasPagar: CuentasPagarTable;
+  cuentaPagarPagos: CuentaPagarPagosTable;
   inventarioMovimientos: InventarioMovimientosTable;
   conteos: ConteosTable;
   conteoItems: ConteoItemsTable;

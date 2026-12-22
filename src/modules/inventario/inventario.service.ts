@@ -63,6 +63,8 @@ export async function registrarCompra(
     pago: { metodo: string; monto?: number | null; turnoId?: string | null } | null;
     nota?: string | null;
     soporteId?: number | null;
+    /** Fecha límite para pagarle al proveedor (si queda debiendo) */
+    vence?: string | null;
   },
 ) {
   if (!input.items.length) throw badRequest('Agrega al menos un producto');
@@ -122,6 +124,7 @@ export async function registrarCompra(
         estado: saldo > 0 ? 'pendiente' : 'pagada',
         nota: input.nota?.trim() || null,
         soporteId: input.soporteId ?? null,
+        vence: saldo > 0 ? (input.vence ?? null) : null,
         registradoPor: usuarioId,
       })
       .returning(['id', 'creadoEn'])
@@ -209,7 +212,7 @@ async function pagarCompraTrx(trx: Db, a: { compraId: number; usuarioId: string;
 }
 
 /** Abono / pago del saldo pendiente con el proveedor. */
-export async function pagarCompra(usuarioId: string, compraId: number, p: { metodo: string; monto: number }) {
+export async function pagarCompra(usuarioId: string, compraId: number, p: { metodo: string; monto: number; turnoId?: string | null }) {
   return db.transaction().execute(async (trx) => {
     const c = await trx.selectFrom('compras').select(['id', 'estado', 'saldo', 'moneda', 'proveedorId']).where('id', '=', compraId).forUpdate().executeTakeFirst();
     if (!c) throw notFound('Compra no encontrada');
@@ -217,8 +220,8 @@ export async function pagarCompra(usuarioId: string, compraId: number, p: { meto
     if (c.estado !== 'pendiente') throw conflict(c.estado === 'anulada' ? 'La compra está anulada' : 'La compra ya está pagada');
     const monto = redondear(Math.min(p.monto, Number(c.saldo)), c.moneda);
     if (monto <= 0) throw badRequest('Monto inválido');
-    await pagarCompraTrx(trx, { compraId, usuarioId, metodo: p.metodo, moneda: c.moneda, monto, concepto: `Pago compra #${c.id}${prov ? ` · ${prov.nombre}` : ''}`, ajustarSaldo: true });
-    await trx.insertInto('auditoria').values({ usuarioId, accion: 'compra.pago', detalle: JSON.stringify({ compraId, monto }) }).execute();
+    await pagarCompraTrx(trx, { compraId, usuarioId, metodo: p.metodo, moneda: c.moneda, monto, concepto: `Pago compra #${c.id}${prov ? ` · ${prov.nombre}` : ''}`, ajustarSaldo: true, turnoId: p.turnoId ?? null });
+    await trx.insertInto('auditoria').values({ usuarioId, accion: 'compra.pago', detalle: JSON.stringify({ compraId, monto, moneda: c.moneda, proveedor: prov?.nombre ?? null, desdeCaja: !!p.turnoId }) }).execute();
     return { ok: true, pagado: fmt(monto, c.moneda) };
   });
 }

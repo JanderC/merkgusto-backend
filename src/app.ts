@@ -17,6 +17,7 @@ import { verArchivo } from './modules/archivos/archivos.routes.js';
 import { entrenadorFotoHandler, entrenadoresRouter } from './modules/entrenadores/entrenadores.routes.js';
 import { finanzasRouter } from './modules/finanzas/finanzas.routes.js';
 import { inventarioRouter } from './modules/inventario/inventario.routes.js';
+import { porPagarRouter } from './modules/por-pagar/por-pagar.routes.js';
 import { tasasRouter } from './modules/tasas/tasas.routes.js';
 import { asistenciaRouter } from './modules/asistencia/asistencia.routes.js';
 import { authRouter } from './modules/auth/auth.routes.js';
@@ -107,6 +108,7 @@ export function createApp() {
   api.use('/dashboard', gestionCaja, dashboardRouter);
   api.use('/finanzas', gestionCaja, finanzasRouter);
   api.use('/inventario', gestionCaja, inventarioRouter);
+  api.use('/por-pagar', gestionCaja, porPagarRouter);
   // Avisos de cambios (cobros corregidos, fechas, tickets anulados, liquidaciones…)
   api.get('/avisos', gestionCaja, ah(async (_req, res) => res.json(await listarAvisos())));
 

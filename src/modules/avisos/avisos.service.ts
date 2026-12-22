@@ -26,6 +26,11 @@ export const ACCIONES_AVISO = [
   'membresia.dias_corridos',
   'membresia.cortesia',
   'movimiento.anulado',
+  'compra.pago',
+  'compra.anulada',
+  'cuenta_pagar.creada',
+  'cuenta_pagar.pago',
+  'cuenta_pagar.anulada',
 ] as const;
 
 type Det = Record<string, unknown>;
@@ -102,6 +107,16 @@ function texto(f: Fila, quien?: string) {
       return { titulo: `Se corrieron ${s(d.dias)} día(s) la membresía${cli}`, detalle: '', motivo };
     case 'membresia.cortesia':
       return { titulo: `Cortesía de ${s(d.dias)} día(s)${cli}`, detalle: '', motivo };
+    case 'compra.pago':
+      return { titulo: `Se abonó ${d.moneda ? dinero(d.monto, d.moneda) : ''} a ${s(d.proveedor) || 'un proveedor'}`.replace('  ', ' '), detalle: `Compra #${s(d.compraId)}${d.desdeCaja ? ' · salió de una caja abierta' : ''}`, motivo: null };
+    case 'compra.anulada':
+      return { titulo: `Se anuló la compra #${s(d.compraId)}`, detalle: 'La mercancía salió del inventario', motivo };
+    case 'cuenta_pagar.creada':
+      return { titulo: `Nueva cuenta por pagar: ${s(d.acreedor)}`, detalle: `${s(d.concepto)} · ${dinero(d.monto, d.moneda)}${d.vence ? ` · vence ${dia(d.vence)}` : ''}`, motivo: null };
+    case 'cuenta_pagar.pago':
+      return { titulo: `Se pagó ${dinero(d.monto, d.moneda)} a ${s(d.acreedor)}`, detalle: `${Number(d.saldo) > 0 ? `Queda debiendo ${dinero(d.saldo, d.moneda)}` : 'Quedó saldada'}${d.desdeCaja ? ' · salió de una caja abierta' : ''}`, motivo: null };
+    case 'cuenta_pagar.anulada':
+      return { titulo: `Se anuló la cuenta por pagar a ${s(d.acreedor)}`, detalle: '', motivo };
     case 'movimiento.anulado':
       return { titulo: `Se anuló un movimiento de caja (#${s(d.id)})`, detalle: '', motivo };
     default:

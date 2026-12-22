@@ -143,6 +143,7 @@ inventarioRouter.post(
         pago: z.object({ metodo: z.string().max(20), monto: z.number().positive().max(1e13).nullish(), turnoId: z.string().uuid().nullish() }).nullable(),
         nota: z.string().trim().max(300).nullish(),
         soporte: z.string().max(6_000_000).nullish(),
+        vence: fecha.nullish(),
       }),
       req.body,
     );
@@ -155,7 +156,7 @@ inventarioRouter.post(
 inventarioRouter.post(
   '/compras/:id/pagos',
   ah(async (req, res) => {
-    const b = parse(z.object({ metodo: z.string().max(20), monto: z.number().positive().max(1e13) }), req.body);
+    const b = parse(z.object({ metodo: z.string().max(20), monto: z.number().positive().max(1e13), turnoId: z.string().uuid().nullish() }), req.body);
     res.status(201).json(await pagarCompra(usuarioActual(req).id, id(req.params.id), b));
   }),
 );

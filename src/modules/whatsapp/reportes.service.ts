@@ -18,6 +18,7 @@ import { resumenDia } from '../dashboard/resumen.service.js';
 import { whatsapp } from './whatsapp.service.js';
 import { rentabilidad } from '../dashboard/rentabilidad.service.js';
 import { tickRecordatoriosClases } from '../clases/clases.service.js';
+import { lineasWhatsApp } from '../por-pagar/por-pagar.service.js';
 
 const signo = (n: number, f: (x: number) => string) => (n === 0 ? '✅ Cuadrado' : n > 0 ? `🟢 Sobrante ${f(n)}` : `🔴 Faltante ${f(Math.abs(n))}`);
 
@@ -49,7 +50,7 @@ export async function textoCierre(turnoId: string) {
 }
 
 export async function textoReporteDiario(fecha: string) {
-  const [r, gym, tasas, rent] = await Promise.all([resumenDia(fecha), getConfig('gym'), getTasas(), rentabilidad(fecha, fecha)]);
+  const [r, gym, tasas, rent, debemos] = await Promise.all([resumenDia(fecha), getConfig('gym'), getTasas(), rentabilidad(fecha, fecha), lineasWhatsApp()]);
   const f = (n: number) => fmt(n, MONEDA_REF);
   const a = r.asistencia;
   const partes = [
@@ -82,6 +83,7 @@ export async function textoReporteDiario(fecha: string) {
     r.deudas.cantidad ? `   📒 Por cobrar (total): ${f(r.deudas.saldo)} en ${r.deudas.cantidad} cliente(s)` : null,
     `   💱 Tasas en pesos: Dólar ${tasas.usdCop.toLocaleString('es-VE')} · Bs ${tasas.vesCop.toLocaleString('es-VE')} ($1 = Bs ${(tasas.usdCop / tasas.vesCop).toLocaleString('es-VE', { maximumFractionDigits: 2 })})`,
     r.ventas.anuladas ? `   ⚠️ ${r.ventas.anuladas} venta(s) anulada(s)` : null,
+    ...(debemos.length ? ['', ...debemos] : []),
     '',
     `🔒 *Cierres de caja (${r.turnos.filter((t) => t.estado !== 'abierto').length})*`,
     ...(r.turnos.length ? r.turnos.map((t) => bloqueTurno(t, f)) : ['   Sin turnos hoy']),
