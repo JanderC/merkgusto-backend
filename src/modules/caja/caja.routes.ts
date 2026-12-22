@@ -209,6 +209,8 @@ const movimientoSchema = z.object({
   referencia: z.string().max(80).nullish(),
   comprobante: z.string().max(6_000_000).nullish(),
   sinTurno: z.boolean().optional(),
+  /** Confirmó el monto grande (candado de gastos) */
+  confirmado: z.boolean().optional(),
 });
 
 /** La cajera registra pagos/gastos hechos con dinero de la caja (entran al cierre ciego). */

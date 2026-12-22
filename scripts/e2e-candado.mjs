@@ -46,5 +46,24 @@ if (prod) {
   check(vb.s === 201, `un ${prod.nombre} pagado con un billete de 100.000 sí se cobra (vuelto real)`, vb.j);
 }
 
+console.log('\n── Gastos grandes (caso real: egreso #70, USD 100.000 en vez de COP 100.000)');
+const gasto = (monto, moneda, extra = {}) => ({ tipo: 'egreso', categoria: 'Proveedores', concepto: `gasto obra ${sfx}`, metodo: 'efectivo', moneda, monto, ...extra });
+const g1 = await call('POST', '/pos/movimientos', gasto(100000, 'COP'), C);
+check(g1.s === 201, 'un gasto normal (COP 100.000) se registra sin preguntar', g1.j);
+const g2 = await call('POST', '/pos/movimientos', gasto(100000, 'USD'), C);
+check(g2.s === 409 && /demasiado grande/.test(g2.j?.message) && /USD|\$/.test(g2.j?.message), 'la cajera no puede registrar USD 100.000: muestra la conversión y lo manda a administración', g2.j);
+const g2b = await call('POST', '/pos/movimientos', gasto(100000, 'USD', { confirmado: true }), C);
+check(g2b.s === 409, 'ni confirmando: la cajera tiene tope', g2b.j);
+const g3 = await call('POST', '/pos/movimientos', gasto(1500000, 'COP'), C);
+check(g3.s === 409 && g3.j?.details?.confirmar === 'monto_grande' && g3.j?.details?.otraMoneda === false, 'COP 1.500.000 pide confirmar', g3.j);
+const g3b = await call('POST', '/pos/movimientos', gasto(1500000, 'COP', { confirmado: true }), C);
+check(g3b.s === 201, 'confirmado sí se registra', g3b.j);
+const g4 = await call('POST', '/caja/movimientos', gasto(100000, 'USD'), D);
+check(g4.s === 409 && g4.j?.details?.otraMoneda === true && /350|=/.test(g4.j?.details?.texto ?? ''), 'el dueño también tiene que confirmar USD 100.000 y ve cuánto es en pesos', g4.j);
+const g5 = await call('POST', '/caja/movimientos', gasto(100, 'USD'), D);
+check(g5.s === 201, 'USD 100 (menos de 1 millón en pesos) no pregunta', g5.j);
+if (g5.j?.id) await call('POST', `/caja/movimientos/${g5.j.id}/anular`, { motivo: 'prueba candado' }, D);
+if (g3b.j?.id) await call('POST', `/caja/movimientos/${g3b.j.id}/anular`, { motivo: 'prueba candado' }, D);
+
 console.log(`\n${ok} OK · ${fail} fallas`);
 process.exit(fail ? 1 : 0);

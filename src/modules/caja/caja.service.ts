@@ -21,7 +21,7 @@ import { db, type Db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { bus } from '../../lib/events.js';
 import { hoy, sumarDias } from '../../lib/util.js';
-import { badRequest, conflict, forbidden, notFound } from '../../lib/http.js';
+import { badRequest, conflict, forbidden, HttpError, notFound } from '../../lib/http.js';
 import { convertir, fmt, fmtTodas, INFO, MONEDA_REF, MONEDAS, redondear, totalesPorMoneda, type Tasas } from '../../lib/monedas.js';
 import { encolarSocio } from '../biometric/biometric-sync.service.js';
 import { getConfig } from '../configuracion/config.service.js';
@@ -394,9 +394,17 @@ export async function registrarVenta(
 
 // ═════════════════ Ingresos y egresos de caja ═════════════════
 
+/**
+ * Candado de gastos grandes (caso real: egreso #70, USD 100.000 escritos en vez de COP 100.000).
+ *  • Desde GASTO_GRANDE_REF pide confirmar mostrando el monto en pesos (y la conversión si es otra moneda).
+ *  • La cajera no puede registrar un gasto desde TOPE_CAJERA_REF: eso lo registra administración.
+ */
+export const GASTO_GRANDE_REF = 1_000_000;
+export const TOPE_CAJERA_REF = 3_000_000;
+
 export async function registrarMovimiento(
   usuario: { id: string; rol: string },
-  input: { tipo: 'ingreso' | 'egreso'; categoria: string; concepto: string; metodo: string; moneda: Moneda; monto: number; referencia?: string | null; comprobanteId?: number | null; sinTurno?: boolean; enTurnoId?: string },
+  input: { tipo: 'ingreso' | 'egreso'; categoria: string; concepto: string; metodo: string; moneda: Moneda; monto: number; referencia?: string | null; comprobanteId?: number | null; sinTurno?: boolean; enTurnoId?: string; confirmado?: boolean },
 ) {
   // Administración puede registrar en la caja (turno abierto) de una cajera: retiros, sencillo…
   const turno = input.enTurnoId
@@ -410,6 +418,19 @@ export async function registrarMovimiento(
   metodo(input.metodo, input.moneda);
   const t = await getTasas();
   const monto = redondear(input.monto, input.moneda);
+  const montoRef = redondear(convertir(monto, input.moneda, MONEDA_REF, t), MONEDA_REF);
+  const enPesos = fmt(montoRef, MONEDA_REF);
+  const escrito = input.moneda === MONEDA_REF ? enPesos : `${fmt(monto, input.moneda)} (= ${enPesos})`;
+  if (input.tipo === 'egreso' && usuario.rol === 'cajero' && montoRef >= TOPE_CAJERA_REF) {
+    throw conflict(`Un gasto de ${escrito} es demasiado grande para la caja. Revisa el monto y la moneda; si es correcto, lo registra administración.`);
+  }
+  if (montoRef >= GASTO_GRANDE_REF && !input.confirmado) {
+    throw new HttpError(
+      409,
+      `Vas a registrar ${input.tipo === 'egreso' ? 'un gasto' : 'un ingreso'} de ${escrito}. Confirma que el monto y la moneda están bien.`,
+      { confirmar: 'monto_grande', monto, moneda: input.moneda, montoRef, texto: escrito, otraMoneda: input.moneda !== MONEDA_REF },
+    );
+  }
   return db
     .insertInto('cajaMovimientos')
     .values({
@@ -421,7 +442,7 @@ export async function registrarMovimiento(
       metodo: input.metodo,
       moneda: input.moneda,
       monto,
-      montoRef: redondear(convertir(monto, input.moneda, MONEDA_REF, t), MONEDA_REF),
+      montoRef,
       tasas: JSON.stringify(t),
       referencia: input.referencia?.trim() || null,
       comprobanteId: input.comprobanteId ?? null,
