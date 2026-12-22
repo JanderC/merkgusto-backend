@@ -18,6 +18,7 @@ export const ACCIONES_AVISO = [
   'personalizado.sin_cobro',
   'entrenador.pago',
   'entrenador.pago_anulado',
+  'entrenador.pago_ajustado',
   'entrenador.pago_caja',
   'venta.anulada',
   'venta.pago_corregido',
@@ -81,6 +82,12 @@ function texto(f: Fila, quien?: string) {
       return {
         titulo: paraEntrenador ? `Se anuló tu pago${f.pagoTotal ? ` de ${dinero(f.pagoTotal, f.pagoMoneda)}` : ''}` : `Se anuló el pago a ${f.entrenador ?? 'un entrenador'}${f.pagoTotal ? ` de ${dinero(f.pagoTotal, f.pagoMoneda)}` : ''}`,
         detalle: 'Lo que incluía vuelve a quedar pendiente y se le vuelve a liquidar',
+        motivo,
+      };
+    case 'entrenador.pago_ajustado':
+      return {
+        titulo: paraEntrenador ? 'Se ajustó tu pago' : `Se ajustó el pago a ${f.entrenador ?? 'un entrenador'}`,
+        detalle: `${dinero(d.antes, d.moneda)} → ${dinero(d.ahora, d.moneda)}${f.cliente ? ` · el personalizado de ${f.cliente} queda para el próximo pago` : ''}`,
         motivo,
       };
     case 'entrenador.pago_caja':

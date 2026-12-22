@@ -103,6 +103,8 @@ function describir(accion: string, d: Det, n: Nombres): string {
       return `Cambió las fechas de un personalizado: ${fecha(a.fechaInicio)}–${fecha(a.fechaFin)} → ${fecha(b.fechaInicio)}–${fecha(b.fechaFin)}${motivo}`;
     case 'entrenador.pago':
       return `Le pagó a ${ent} (personalizados incluidos)`;
+    case 'entrenador.pago_ajustado':
+      return `Ajustó un pago a ${ent}: ${dinero(d.antes, d.moneda)} → ${dinero(d.ahora, d.moneda)}${motivo}`;
     case 'entrenador.pago_anulado':
       return `Anuló un pago a entrenador${motivo}`;
     case 'entrenador.tarifa_personalizado':
