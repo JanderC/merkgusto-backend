@@ -26,7 +26,7 @@ import { diasEntre, hoy } from '../../lib/util.js';
 import { encolarSocio } from '../biometric/biometric-sync.service.js';
 import { moverStock } from '../inventario/kardex.js';
 import { getTasas } from '../tasas/tasas.service.js';
-import { turnoAbierto } from './caja.service.js';
+import { exigirTurnoDelDia, turnoAbierto } from './caja.service.js';
 
 export const METODOS_DEVOLUCION = ['efectivo', 'pago_movil', 'nequi', 'bancolombia'];
 export const PIN_REGEX = /^\d{4,8}$/;
@@ -314,6 +314,7 @@ export async function registrarDevolucion(usuario: Quien, input: PedidoDevolucio
   if (!METODOS_DEVOLUCION.includes(input.metodo)) throw badRequest('La devolución se entrega en efectivo o por transferencia');
   const turno = await turnoAbierto(usuario.id);
   if (!turno && usuario.rol === 'cajero') throw conflict('Abre tu turno para hacer devoluciones: el dinero sale de tu caja');
+  if (turno) exigirTurnoDelDia(turno);
   const met = await db.selectFrom('metodosPago').select(['nombre', 'monedas']).where('codigo', '=', input.metodo).where('activo', '=', true).executeTakeFirst();
   if (!met || !met.monedas.includes(input.moneda)) throw badRequest(`Ese método no entrega ${INFO[input.moneda].nombre.toLowerCase()}`);
   const quien = await db.selectFrom('usuarios').select('nombre').where('id', '=', usuario.id).executeTakeFirstOrThrow();

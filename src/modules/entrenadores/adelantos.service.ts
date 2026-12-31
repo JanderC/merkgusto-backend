@@ -10,7 +10,7 @@ import { db, type Db } from '../../db/index.js';
 import type { Moneda } from '../../db/types.js';
 import { badRequest, conflict, notFound } from '../../lib/http.js';
 import { convertir, fmt, redondear, type Tasas } from '../../lib/monedas.js';
-import { egresoAdministracion, turnoAbierto } from '../caja/caja.service.js';
+import { egresoAdministracion, exigirTurnoDelDia, turnoAbierto } from '../caja/caja.service.js';
 import { porLiquidar } from '../personalizados/personalizados.service.js';
 import { clasesPorLiquidar } from '../clases/clases-cobro.js';
 import { getTasas } from '../tasas/tasas.service.js';
@@ -84,6 +84,7 @@ export async function pagarDesdeCaja(
 ) {
   const turno = await turnoAbierto(usuario.id);
   if (!turno) throw conflict('Abre tu turno de caja para entregarle dinero a un entrenador');
+  exigirTurnoDelDia(turno);
   return db.transaction().execute(async (trx) => {
     // Bloquea al entrenador: dos cajas no le pueden dar el mismo saldo a la vez
     const e = await trx.selectFrom('entrenadores').select(['id', 'nombre', 'apellido', 'pagoMoneda', 'activo']).where('id', '=', input.entrenadorId).forUpdate().executeTakeFirst();

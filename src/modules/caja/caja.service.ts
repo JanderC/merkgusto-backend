@@ -58,6 +58,34 @@ export async function turnoAbierto(cajeroId: string, dbx: Db = db) {
   return dbx.selectFrom('turnos').selectAll().where('cajeroId', '=', cajeroId).where('estado', '=', 'abierto').executeTakeFirst();
 }
 
+/** Hora desde la que un turno de ayer ya no sirve para cobrar (madrugada: aún es la noche anterior). */
+const HORA_APERTURA = 5;
+
+/** Un turno no puede durar varios días: desde las 5 a.m. del día siguiente ya no se cobra en él. */
+export function turnoDeOtroDia(t: { abiertoEn: Date }, ahora = new Date()) {
+  return hoy(new Date(t.abiertoEn)) !== hoy(ahora) && ahora.getHours() >= HORA_APERTURA;
+}
+
+/** Bloquea cobros, gastos y entregas en un turno que quedó abierto de otro día: primero se cierra. */
+export function exigirTurnoDelDia(t: { numero: number; abiertoEn: Date }) {
+  if (!turnoDeOtroDia(t)) return;
+  const dia = new Date(t.abiertoEn).toLocaleDateString('es-CO', { weekday: 'long', day: 'numeric', month: 'long' });
+  throw conflict(`Tu turno #${t.numero} quedó abierto desde el ${dia}. Ciérralo y entrega ese dinero antes de seguir cobrando.`);
+}
+
+/** Turnos de otras cajeras que quedaron abiertos de días anteriores (para avisar al abrir turno). */
+export async function turnosOlvidados(excepto: string) {
+  const filas = await db
+    .selectFrom('turnos as t')
+    .innerJoin('usuarios as u', 'u.id', 't.cajeroId')
+    .select(['t.numero', 't.abiertoEn', 'u.nombre as cajero'])
+    .where('t.estado', '=', 'abierto')
+    .where('t.cajeroId', '!=', excepto)
+    .orderBy('t.abiertoEn')
+    .execute();
+  return filas.filter((t) => turnoDeOtroDia(t));
+}
+
 export async function abrirTurno(cajeroId: string) {
   const ya = await turnoAbierto(cajeroId);
   if (ya) return ya;
@@ -101,6 +129,7 @@ export async function registrarVenta(
   const r = await db.transaction().execute(async (trx) => {
     const turno = await turnoAbierto(cajeroId, trx);
     if (!turno) throw conflict('Abre tu turno antes de cobrar');
+    exigirTurnoDelDia(turno);
     if (input.socioId) {
       const s = await trx.selectFrom('socios').select(['id']).where('id', '=', input.socioId).executeTakeFirst();
       if (!s) throw notFound('Cliente no encontrado');
@@ -413,6 +442,7 @@ export async function registrarMovimiento(
   if (input.enTurnoId && (!turno || usuario.rol === 'cajero')) throw conflict('Esa caja no está abierta');
   // La cajera solo registra dentro de su turno; dueño/admin pueden registrar sin turno (no afecta cierres)
   if (!turno && usuario.rol === 'cajero') throw conflict('Abre tu turno para registrar movimientos de caja');
+  if (turno && !input.enTurnoId) exigirTurnoDelDia(turno);
   const turnoId = input.enTurnoId ? turno!.id : input.sinTurno && usuario.rol !== 'cajero' ? null : (turno?.id ?? null);
   const metodo = await metodosActivos(db);
   metodo(input.metodo, input.moneda);
@@ -528,7 +558,7 @@ export async function vistaCiegaTurno(cajeroId: string) {
   if (!turno) return null;
   // Lo único con montos: los sobres de personalizados que ella misma cobró (para apartarlos, no se cuentan)
   const sobres = turno.pzAparte ? await sobresPersonalizados([turno.id]) : [];
-  return { id: turno.id, numero: turno.numero, abiertoEn: turno.abiertoEn, sobres };
+  return { id: turno.id, numero: turno.numero, abiertoEn: turno.abiertoEn, deOtroDia: turnoDeOtroDia(turno), sobres };
 }
 
 /**

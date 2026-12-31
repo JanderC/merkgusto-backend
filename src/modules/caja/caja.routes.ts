@@ -13,7 +13,7 @@ import { tarifasDe } from '../personalizados/personalizados.service.js';
 import { baseClases, diaLocal } from '../clases/clases.routes.js';
 import { hoy, sumarDias } from '../../lib/util.js';
 import { pagarDesdeCaja, saldosEntrenadores, CATEGORIA_PAGO_ENTRENADOR } from '../entrenadores/adelantos.service.js';
-import { abrirTurno, anularMovimiento, anularVenta, cerrarTurno, registrarMovimiento, registrarVenta, resumenTurnos, vistaCiegaTurno } from './caja.service.js';
+import { abrirTurno, anularMovimiento, anularVenta, cerrarTurno, registrarMovimiento, registrarVenta, resumenTurnos, turnosOlvidados, vistaCiegaTurno } from './caja.service.js';
 import { cotizarProductos, devolviblesDeCliente, listarDevoluciones, registrarDevolucion } from './devoluciones.service.js';
 import { cajaEnVivo } from './caja-vivo.js';
 import { excelCierres, excelMovimientos } from './exportar.js';
@@ -147,6 +147,14 @@ posRouter.get(
   '/turno',
   ah(async (req, res) => {
     res.json(await vistaCiegaTurno(usuarioActual(req).id));
+  }),
+);
+
+/** Turnos de otras cajeras que quedaron abiertos de otro día: se avisa antes de abrir el propio. */
+posRouter.get(
+  '/turno/olvidados',
+  ah(async (req, res) => {
+    res.json(await turnosOlvidados(usuarioActual(req).id));
   }),
 );
 
